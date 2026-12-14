@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (removed in Home Assistant 2027.5).
 - Device info no longer uses the deprecated `via_device` (removed in Home Assistant 2027.8),
   `default_name`, `default_model` and `default_manufacturer` (removed in 2027.9).
+- Reconfigure no longer reloads the integration twice: the update listener was removed
+  because the reconfigure flow already reloads.
 
 ### Changed
 - The minimum Home Assistant version is now 2026.8, the first with `via_device_id`.
