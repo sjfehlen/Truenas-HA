@@ -33,7 +33,7 @@ Monitor and control your TrueNAS SCALE system directly from Home Assistant.
 ## Compatibility
 
 - **TrueNAS SCALE**: v25.10.2 API (backward compatible with earlier versions)
-- **Home Assistant**: 2023.1 or later
+- **Home Assistant**: 2026.8 or later
 - **Protocol**: WebSocket API with JSON-RPC 2.0
 - **Supports both HTTP and HTTPS**: Specify protocol in host field
 

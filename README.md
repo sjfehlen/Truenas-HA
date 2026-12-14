@@ -248,8 +248,8 @@ logger:
 ## Compatibility
 
 - **TrueNAS SCALE**: v22.02 and later (tested with v25.10.2)
-- **Home Assistant**: 2023.1 or later
-- **Python**: 3.11 or later
+- **Home Assistant**: 2026.8 or later
+- **Python**: 3.14 or later (included with Home Assistant OS and Container)
 
 ## API Method Reference
 
