@@ -17,7 +17,7 @@
 - HTTPS enabled on TrueNAS (default)
 
 ### Home Assistant Requirements
-- Home Assistant 2023.1 or later
+- Home Assistant 2026.8 or later
 - Custom integration support (default in standard installations)
 - Network access to TrueNAS
 

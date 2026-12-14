@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- The system update entity suggested the invalid entity ID `update.truenas_system_`
+  (rejected from Home Assistant 2027.2). Empty name parts are now left out. Entities that
+  are already registered keep their IDs.
+- Removed the deprecated `CONNECTION_CLASS` / `CONN_CLASS_LOCAL_POLL` from the config flow
+  (removed in Home Assistant 2027.5).
+- Device info no longer uses the deprecated `via_device` (removed in Home Assistant 2027.8),
+  `default_name`, `default_model` and `default_manufacturer` (removed in 2027.9).
+
+### Changed
+- The minimum Home Assistant version is now 2026.8, the first with `via_device_id`.
+
 ## [2.0.18] - 2026-10-16
 
 ### Fixed

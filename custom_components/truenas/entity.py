@@ -10,6 +10,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_ATTRIBUTION, CONF_HOST, CONF_NAME
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import (
+    device_registry as dr,
     entity_platform as ep,
     entity_registry as er,
 )
@@ -120,7 +121,16 @@ class TrueNASEntity(CoordinatorEntity[TrueNASCoordinator], Entity):
             if dev_group in self._data:
                 dev_group = self._data[dev_group]
 
-        self.entity_id = f"{platform.domain}.{self._inst.lower()}_{slugify(str(dev_group).lower())}_{slugify(str(self.name).lower())}"
+        object_id = "_".join(
+            part
+            for part in (
+                slugify(self._inst),
+                slugify(str(dev_group)),
+                slugify(str(self.name)),
+            )
+            if part
+        )
+        self.entity_id = f"{platform.domain}.{object_id}"
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -189,15 +199,20 @@ class TrueNASEntity(CoordinatorEntity[TrueNASCoordinator], Entity):
                 configuration_url=f"http://{self.coordinator.config_entry.data[CONF_HOST]}",
             )
         else:
-            return DeviceInfo(
-                connections={(dev_connection, f"{dev_connection_value}")},
-                default_name=dev_group,
-                default_model=f"{self.coordinator.data['system_info']['system_product']}",
-                default_manufacturer=f"{self.coordinator.data['system_info']['system_manufacturer']}",
-                via_device=(
+            system_device = dr.async_get(self.hass).async_get_device_by_identifier(
+                (
                     DOMAIN,
                     f"{self._inst}_{self.coordinator.data['system_info']['hostname']}",
                 ),
+                self._config_entry.entry_id,
+            )
+            via_device = {"via_device_id": system_device.id} if system_device else {}
+            return DeviceInfo(
+                connections={(dev_connection, f"{dev_connection_value}")},
+                name=dev_group,
+                model=f"{self.coordinator.data['system_info']['system_product']}",
+                manufacturer=f"{self.coordinator.data['system_info']['system_manufacturer']}",
+                **via_device,
             )
 
     @property
