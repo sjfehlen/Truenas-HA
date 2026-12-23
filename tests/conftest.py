@@ -49,6 +49,8 @@ class FakeNAS:
         self.calls = []
         self.responses = {}
         self.failing = set()
+        self.events = {}
+        self.streams = []
 
     def query(self, api, method, params={}):
         self.calls.append((method, params))
@@ -58,6 +60,10 @@ class FakeNAS:
         if method in self.responses:
             return self.responses[method]
         return copy.deepcopy(self.data.get(method))
+
+    def stream(self, api, name, **kwargs):
+        self.streams.append(name)
+        return copy.deepcopy(self.events.get(name.split(":", 1)[0], []))
 
 
 @pytest.fixture(autouse=True)
@@ -71,4 +77,5 @@ def nas(monkeypatch):
     monkeypatch.setattr(TrueNASAPI, "connect", lambda self: True)
     monkeypatch.setattr(TrueNASAPI, "connected", lambda self: True)
     monkeypatch.setattr(TrueNASAPI, "query", lambda self, *a, **k: fake.query(self, *a, **k))
+    monkeypatch.setattr(TrueNASAPI, "stream", lambda self, *a, **k: fake.stream(self, *a, **k))
     return fake

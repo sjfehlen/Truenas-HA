@@ -5,7 +5,14 @@ from __future__ import annotations
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
-from .const import CONF_IGNORED_SERVICES, DOMAIN, INFO_ALERT_LEVELS
+from .const import (
+    CONF_DISK_TEMP,
+    CONF_IGNORED_SERVICES,
+    CONF_POOL_WARN,
+    DEFAULTS,
+    DOMAIN,
+    INFO_ALERT_LEVELS,
+)
 
 TASKS = {
     "cloudsync": ("Cloud sync", "description"),
@@ -21,11 +28,18 @@ def find_problems(coordinator) -> dict[str, str]:
     ds = coordinator.ds
     ignored = coordinator.config_entry.options.get(CONF_IGNORED_SERVICES, [])
     problems = {}
+    options = coordinator.config_entry.options
+    full = options.get(CONF_POOL_WARN, DEFAULTS[CONF_POOL_WARN])
+    hot = options.get(CONF_DISK_TEMP, DEFAULTS[CONF_DISK_TEMP])
 
     for pool in list(ds["pool"].values()):
         if not pool.get("healthy", True):
             problems[f"pool:{pool['name']}"] = (
                 f"Pool {pool['name']} is {pool.get('status', 'unhealthy')}"
+            )
+        if (pool.get("usage") or 0) >= full:
+            problems[f"pool_usage:{pool['name']}"] = (
+                f"Pool {pool['name']} is over {full} % full"
             )
 
     for kind, (label, field) in TASKS.items():
@@ -49,6 +63,10 @@ def find_problems(coordinator) -> dict[str, str]:
             problems[f"disk:{disk['name']}"] = (
                 f"Disk {disk['name']}: {', '.join(reasons)}"
             )
+
+    for disk in list(ds["disk"].values()):
+        if hot and (disk.get("temperature") or 0) >= hot:
+            problems[f"disk_temp:{disk['name']}"] = f"Disk {disk['name']} is running hot"
 
     for alert in list(ds["alert"].values()):
         if alert["level"] not in INFO_ALERT_LEVELS:

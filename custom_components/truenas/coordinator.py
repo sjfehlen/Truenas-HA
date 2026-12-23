@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from datetime import datetime, timedelta, timezone
@@ -20,7 +21,7 @@ from homeassistant.const import (
 from .api import TrueNASAPI
 from .appinfo import UptimeTracker, app_details
 from .apiparser import parse_api, utc_from_timestamp
-from .const import CONF_SCRUTINY_URL, DOMAIN
+from .const import CONF_REFRESH, CONF_SCRUTINY_URL, DEFAULTS, DOMAIN
 from .diskhealth import Scrutiny, judge, zfs_errors
 from .helper import parse_update_status
 
@@ -42,7 +43,9 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
             self.hass,
             _LOGGER,
             name=DOMAIN,
-            update_interval=timedelta(seconds=60),
+            update_interval=timedelta(
+                seconds=config_entry.options.get(CONF_REFRESH, DEFAULTS[CONF_REFRESH])
+            ),
         )
 
         self.name = config_entry.data[CONF_NAME]
@@ -77,6 +80,10 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
         url = config_entry.options.get(CONF_SCRUTINY_URL, "").strip()
         self.scrutiny = Scrutiny(hass, url) if url else None
         self.uptime = UptimeTracker(hass, config_entry.entry_id)
+        self.ups: dict | None = None
+        # Live app use, shared by every open panel
+        self.stats: tuple[float, dict] = (0.0, {})
+        self.stats_lock = asyncio.Lock()
         self._zfs_disks: dict[str, dict] = {}
         self._systemstats_errored = []
         self.datasets_hass_device_id = None
@@ -115,6 +122,7 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
             self.get_snapshottask,
             self.get_app,
             self.get_alerts,
+            self.get_ups,
             self.get_shares,
             self.get_cronjob,
         ]
@@ -199,6 +207,44 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
             for alert in source
             if not alert.get("dismissed")
         }
+
+    # ---------------------------
+    #   get_ups
+    # ---------------------------
+    def get_ups(self) -> None:
+        """Get battery charge, runtime and load when the UPS service runs."""
+        if not any(
+            s.get("service") == "ups" and s.get("running")
+            for s in self.ds["service"].values()
+        ):
+            self.ups = None
+            return
+
+        now = int(datetime.now().timestamp())
+        graphs = {"upscharge": "charge", "upsruntime": "runtime", "upsload": "load"}
+        result = self.api.query(
+            "reporting.netdata_get_data",
+            [
+                [{"name": name} for name in graphs],
+                {"start": now - 120, "end": now - 30, "aggregate": True},
+            ],
+        )
+        ups = {"charge": None, "runtime": None, "load": None}
+        for graph in result if isinstance(result, list) else []:
+            means = (graph.get("aggregations") or {}).get("mean") or {}
+            value = next((v for k, v in means.items() if k != "time"), None)
+            if graph.get("name") in graphs and value is not None:
+                ups[graphs[graph["name"]]] = round(value)
+
+        klasses = {a["klass"] for a in self.ds["alert"].values()}
+        ups["status"] = (
+            "Battery low" if "UPSBatteryLow" in klasses
+            else "On battery" if "UPSOnBattery" in klasses
+            else "Not responding" if "UPSCommbad" in klasses
+            else "On mains power"
+        )
+        ups["replace_battery"] = "UPSReplbatt" in klasses
+        self.ups = ups
 
     # ---------------------------
     #   get_shares

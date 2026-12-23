@@ -27,6 +27,13 @@ const TASKS = {
 };
 const failed = (t) => ["FAILED", "ERROR"].includes(t.state);
 
+const NOTIFY_LABELS = {
+  pool: "Pools (unhealthy or filling up)", disks: "Disks (health and temperature)", tasks: "Failed tasks",
+  apps: "Crashed apps", services: "Stopped services", alerts: "TrueNAS alerts",
+  offline: "TrueNAS unreachable", updates: "Updates available",
+};
+const STATS_EVERY = 10000;
+
 // From this width, lists are tables instead of cards
 const WIDE = "(min-width: 1000px)";
 
@@ -183,6 +190,18 @@ td .meter { width:140px; margin:0 0 4px; }
 .detail a { color:var(--primary-color); }
 .detail + .actions { position:sticky; bottom:-20px; margin:8px -20px -20px; padding:10px 20px;
   background:var(--card-background-color); border-top:1px solid var(--divider-color); }
+.form .field { display:block; margin:10px 0; }
+.form input[type=number], .form input[type=url] { min-height:40px; border-radius:8px; border:1px solid var(--divider-color);
+  padding:0 8px; background:var(--card-background-color); color:var(--primary-text-color); font-size:14px; }
+.form input[type=number] { width:90px; }
+.form input[type=url] { width:100%; box-sizing:border-box; }
+.form label.check { display:flex; align-items:center; gap:10px; min-height:34px; overflow-wrap:anywhere; }
+.form .checks { max-height:220px; overflow-y:auto; border:1px solid var(--divider-color); border-radius:8px; padding:4px 10px; }
+.form h2 { margin-top:0; }
+.savebar { display:flex; gap:12px; align-items:center; margin:12px 0; }
+pre.log { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; background:rgba(127,127,127,.12);
+  border-radius:8px; padding:8px; max-height:50vh; overflow-y:auto; margin:8px 0; }
+.link { background:none; border:0; padding:0; font:inherit; color:var(--primary-color); text-decoration:underline; cursor:pointer; }
 .detail h4 { margin:16px 0 6px; font-size:14px; }
 .detail .item { border-top:1px solid var(--divider-color); padding:6px 0; overflow-wrap:anywhere; }
 .detail .pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; }
@@ -217,6 +236,8 @@ class TrueNASPanel extends HTMLElement {
     this._tab = "overview";
     this._sub = { storage: "pools", system: "host" };
     this._restore();
+    this._limits = { pool_warn: 80, pool_critical: 90, disk_temp: 0, ignored_apps: [] };
+    this._stats = {};
     this._media = window.matchMedia(WIDE);
     this._resized = () => this._render();
     this._range = localStorage.getItem("truenas.range") || "24h";
@@ -249,11 +270,13 @@ class TrueNASPanel extends HTMLElement {
     this._build();
     this._media.addEventListener("change", this._resized);
     this._subscribe();
+    this._poll = setInterval(() => this._loadStats(), STATS_EVERY);
   }
 
   disconnectedCallback() {
     this._unsubscribe();
     this._media.removeEventListener("change", this._resized);
+    clearInterval(this._poll);
     clearTimeout(this._toastTimer);
   }
 
@@ -405,6 +428,9 @@ class TrueNASPanel extends HTMLElement {
     // Keep the search box focused across live refreshes
     const focused = this.shadowRoot.activeElement?.id === "search";
     const scroll = this.scrollTop;
+    this._limits = inst.limits || this._limits;
+    // Live refreshes must not wipe a half-edited settings form
+    if (this._tab === "settings" && this._main.querySelector(`form[data-entry="${inst.entry_id}"]`)) return;
     let subs = SUBS[this._tab];
     let page = subs ? this._sub[this._tab] : this._tab;
     const items = (id) => inst[TASKS[id].kind] || [];
@@ -432,6 +458,8 @@ class TrueNASPanel extends HTMLElement {
     }
     this._drawSankeys(inst);
     this._drawCharts(this._main);
+    if (this._tab === "settings") this._loadSettings(inst);
+    if (this._tab === "apps" && !this._statsAt) this._loadStats();
     this.scrollTop = scroll;
   }
 
@@ -465,7 +493,7 @@ class TrueNASPanel extends HTMLElement {
 
   _meter(percent) {
     const p = Math.max(0, Math.min(100, Number(percent) || 0));
-    const tone = p >= 90 ? "bad" : p >= 80 ? "warn" : "";
+    const tone = p >= this._limits.pool_critical ? "bad" : p >= this._limits.pool_warn ? "warn" : "";
     return `<div class="meter"><i class="${tone}" style="width:${p}%"></i></div>`;
   }
 
@@ -525,8 +553,11 @@ class TrueNASPanel extends HTMLElement {
     const out = [];
     const add = (tab, text, tone = "bad") => out.push({ tab, text, tone });
     inst.pool.filter((p) => !p.healthy).forEach((p) => add("pools", `Pool ${p.name} is ${p.status}`));
-    inst.pool.filter((p) => p.usage >= 80).forEach((p) =>
-      add("pools", `Pool ${p.name} is ${num(p.usage, 0)} % full`, p.usage >= 90 ? "bad" : "warn"));
+    const { pool_warn, pool_critical, disk_temp } = this._limits;
+    inst.pool.filter((p) => p.usage >= pool_warn).forEach((p) =>
+      add("pools", `Pool ${p.name} is ${num(p.usage, 0)} % full`, p.usage >= pool_critical ? "bad" : "warn"));
+    inst.disk.filter((d) => disk_temp && d.temperature >= disk_temp).forEach((d) =>
+      add("disks", `Disk ${d.name} is running hot`, "warn"));
     inst.disk.filter((d) => d.health?.reasons?.length).forEach((d) =>
       add("disks", `Disk ${d.name}: ${d.health.reasons.join(", ")}`, d.health.level === "bad" ? "bad" : "warn"));
     inst.app.filter((a) => a.state === "CRASHED").forEach((a) => add("apps", `App ${a.name} crashed`));
@@ -601,9 +632,10 @@ class TrueNASPanel extends HTMLElement {
 
     const apps = inst.app;
     const running = apps.filter((a) => a.state === "RUNNING").length;
-    const stopped = apps.filter((a) => a.state === "STOPPED").length;
+    const onPurpose = apps.filter((a) => a.state === "STOPPED" && this._limits.ignored_apps.includes(a.uid)).length;
+    const stopped = apps.filter((a) => a.state === "STOPPED").length - onPurpose;
     const crashed = apps.filter((a) => a.state === "CRASHED").length;
-    const other = apps.length - running - stopped - crashed;
+    const other = apps.length - running - stopped - crashed - onPurpose;
     const appUpdates = apps.filter((a) => this._hasUpdate(a)).length;
     const systemUpdate = this._systemUpdate(inst);
     const updates = appUpdates + (systemUpdate ? 1 : 0);
@@ -630,7 +662,7 @@ class TrueNASPanel extends HTMLElement {
       ${this._updates(inst)}
       <div class="tiles stats">
         ${this._stat("apps", "Apps running", `${running} of ${apps.length}`,
-          [`${stopped} stopped`, crashed ? `${crashed} crashed` : "", other ? `${other} changing` : ""].filter(Boolean).join(" · "),
+          [`${stopped} stopped`, onPurpose ? `${onPurpose} off on purpose` : "", crashed ? `${crashed} crashed` : "", other ? `${other} changing` : ""].filter(Boolean).join(" · "),
           crashed ? "bad" : "")}
         ${this._stat(systemUpdate && !appUpdates ? "system" : "apps", "Updates", updates, updates ? updateNames : "up to date", updates ? "warn" : "")}
         ${this._stat("storage", "Healthy pools", `${healthy} of ${inst.pool.length}`,
@@ -643,11 +675,22 @@ class TrueNASPanel extends HTMLElement {
       ${inst.alert.length ? `<h2>TrueNAS alerts</h2>${this._alerts(inst.alert)}` : ""}`;
   }
 
+  _ups({ ups }) {
+    if (!ups) return "";
+    const value = (v, unit) => (v === null ? "—" : `${v}${unit}`);
+    const bad = ups.status !== "On mains power";
+    return `<div class="card banner ${bad ? "bad" : ""}"><div class="name">UPS: ${esc(ups.status)}</div>
+      <div class="label">Battery ${value(ups.charge, " %")} · ${ups.runtime === null ? "runtime —" : `${Math.round(ups.runtime / 60)} min left`}
+        · load ${value(ups.load, " %")}</div>
+      ${ups.replace_battery ? `<div class="label bad">The battery needs replacing</div>` : ""}</div>`;
+  }
+
   _host(inst) {
     const s = inst.system;
     const e = inst.entities;
     return `
       ${s.update_available ? this._systemUpdateCard(inst) : ""}
+      ${this._ups(inst)}
       <div class="tiles">
         ${this._tile("Host", s.hostname)}
         ${this._tile("Version", s.version)}
@@ -682,19 +725,84 @@ class TrueNASPanel extends HTMLElement {
   }
 
   _settings(inst) {
-    const config = "/config/integrations/integration/truenas";
-    return `
-      <h2>Monitoring and access</h2>
-      <div class="card">
-        <div class="label">Pick monitored datasets, services that are off on purpose, and whether only admins can open this panel.</div>
-        <div class="actions"><a href="${config}" data-nav="${config}">Open the TrueNAS integration, then Configure</a></div>
-      </div>
+    return `<form class="form" data-entry="${esc(inst.entry_id)}"><div class="empty">Loading…</div></form>
       <h2>Alert webhook</h2>
       <div class="card">
         <div class="label">In TrueNAS, add an alert service of type Slack (System, Alert Settings) with this URL, and
           alerts reach Home Assistant at once as the <b>truenas_webhook</b> event. Treat the URL like a password.</div>
         <input readonly value="${esc(inst.webhook_url)}" aria-label="Webhook URL" style="width:100%;margin-top:8px">
       </div>`;
+  }
+
+  get _fahrenheit() {
+    return this._hass.config?.unit_system?.temperature === "°F";
+  }
+
+  async _loadSettings(inst) {
+    const form = this._main.querySelector("form.form");
+    let reply;
+    try {
+      reply = await this._hass.callWS({ type: "truenas/settings", entry_id: inst.entry_id });
+    } catch (err) {
+      form.innerHTML = `<div class="card banner bad">${esc(err?.message || err)}</div>`;
+      return;
+    }
+    if (!form.isConnected) return;
+    const { values: v, choices } = reply;
+    const checks = (name, label, empty, text = (c) => c) => `<div class="field"><div class="label">${label}</div>
+      ${choices[name].length
+        ? `<div class="checks">${choices[name].map((c) => `<label class="check"><input type="checkbox" name="${name}" value="${esc(c)}"
+            ${v[name].includes(c) ? "checked" : ""}>${esc(text(c))}</label>`).join("")}</div>`
+        : `<div class="label">${empty}</div>`}</div>`;
+    const toggle = (name, label) => `<label class="check"><input type="checkbox" name="${name}" ${v[name] ? "checked" : ""}>${label}</label>`;
+    const number = (name, label, min, max, value = v[name]) => `<label class="field">${label}<br>
+      <input type="number" name="${name}" min="${min}" max="${max}" value="${value}" required></label>`;
+    const f = this._fahrenheit;
+    const temp = v.disk_temp && f ? Math.round(v.disk_temp * 1.8 + 32) : v.disk_temp;
+    form.innerHTML = `
+      <div class="grid wide">
+        <div class="card"><h2>Warnings</h2>
+          ${number("pool_warn", "Warn when a pool is this full (%)", 1, 100)}
+          ${number("pool_critical", "Treat it as critical at (%)", 1, 100)}
+          ${number("disk_temp", `Warn when a disk is this hot (${f ? "°F" : "°C"}, 0 is off)`, 0, f ? 212 : 100, temp)}
+          ${checks("ignored_services", "Services that are off on purpose", "No services.")}
+          ${checks("ignored_apps", "Apps that are stopped on purpose", "No apps.")}
+        </div>
+        <div class="card"><h2>Phone notifications</h2>
+          ${checks("notify", "Send to", "No phones found. Sign in to the Home Assistant app on one.", (c) => c.replace("mobile_app_", ""))}
+          ${checks("notify_types", "Send about", "", (c) => NOTIFY_LABELS[c] || c)}
+        </div>
+        <div class="card"><h2>Monitoring and access</h2>
+          ${checks("datasets", "Datasets to monitor (none ticked means all)", "No datasets.")}
+          ${toggle("dataset_children", "Include datasets inside the ticked ones")}
+          ${number("refresh_interval", "Seconds between checks of TrueNAS", 30, 600)}
+          <label class="field">Scrutiny address (optional)<br>
+            <input type="url" name="scrutiny_url" value="${esc(v.scrutiny_url)}" placeholder="http://nas:31054"></label>
+          ${toggle("admin_only", "Only admins can open this panel")}
+        </div>
+      </div>
+      <div class="savebar"><button class="act solid" type="submit">Save</button>
+        <span class="label">Saving restarts the integration, which takes a few seconds.</span></div>`;
+    form.onsubmit = (ev) => {
+      ev.preventDefault();
+      this._saveSettings(inst.entry_id, form);
+    };
+  }
+
+  async _saveSettings(entryId, form) {
+    const data = new FormData(form);
+    const settings = {};
+    for (const name of ["datasets", "ignored_services", "ignored_apps", "notify", "notify_types"]) settings[name] = data.getAll(name);
+    for (const name of ["dataset_children", "admin_only"]) settings[name] = data.has(name);
+    for (const name of ["pool_warn", "pool_critical", "disk_temp", "refresh_interval"]) settings[name] = Number(data.get(name));
+    if (settings.disk_temp && this._fahrenheit) settings.disk_temp = Math.round((settings.disk_temp - 32) / 1.8);
+    settings.scrutiny_url = data.get("scrutiny_url").trim();
+    try {
+      await this._hass.callWS({ type: "truenas/save_settings", entry_id: entryId, settings });
+      this._notify("Settings saved");
+    } catch (err) {
+      this._notify(`Could not save: ${err?.message || err}`);
+    }
   }
 
   // Warnings and worse are listed one by one; info alerts are bundled by type
@@ -787,6 +895,37 @@ class TrueNASPanel extends HTMLElement {
     });
   }
 
+  // A live number; _loadStats fills these in place
+  _live(app, key) {
+    return `<span data-live="${esc(app.uid)}" data-key="${key}">${esc(this._statText(app.uid, key))}</span>`;
+  }
+
+  _statText(uid, key) {
+    const stat = this._stats[uid];
+    const app = this._inst?.app.find((a) => a.uid === uid);
+    if (!stat || app?.state !== "RUNNING") return "—";
+    if (key === "cpu") return `${num(stat.cpu)} %`;
+    if (key === "memory") return bytes(stat.memory);
+    return `${bytes(stat[key])}/s`;
+  }
+
+  async _loadStats() {
+    const inst = this._inst;
+    const watching = this._tab === "apps" || (this._dialog.open && this._dialog.querySelector("[data-live]"));
+    if (!inst || !watching || this._statsBusy || document.hidden) return;
+    this._statsBusy = true;
+    this._statsAt = Date.now();
+    try {
+      this._stats = await this._hass.callWS({ type: "truenas/app_stats", entry_id: inst.entry_id });
+    } catch {
+      this._stats = {};
+    }
+    this._statsBusy = false;
+    this.shadowRoot.querySelectorAll("[data-live]").forEach((el) => {
+      el.textContent = this._statText(el.dataset.live, el.dataset.key);
+    });
+  }
+
   _appLink(app, under = "") {
     return `<button class="applink" data-app="${esc(app.uid)}" aria-label="Details for ${esc(app.name)}">${this._logo(app)}
       <span><div class="name">${esc(app.name)}</div>${under}</span></button>`;
@@ -823,9 +962,13 @@ class TrueNASPanel extends HTMLElement {
     ];
     this._dialog.innerHTML = `<div class="detail"><div class="row">${this._logo(app)}<h3 class="grow">${esc(app.name)}</h3></div>
       ${d.description ? `<p class="label">${esc(d.description)}</p>` : ""}
+      ${app.state === "RUNNING" ? section("Right now", [["CPU", "cpu"], ["Memory", "memory"], ["Network in", "rx"], ["Network out", "tx"]]
+        .map(([label, key]) => `${label}: ${this._live(app, key)}`)) : ""}
       ${section("About", facts)}
       ${section("Containers", (d.containers || []).map((c) => `<div class="row"><span class="grow name">${esc(c.name)}</span>
-          ${this._pill(c.state, tone(c.state))}</div><div class="label">${esc(c.image)}</div>`))}
+          ${this._pill(c.state, tone(c.state))}</div><div class="label">${esc(c.image)}</div>
+          ${this._hass.user?.is_admin && app.state !== "STOPPED"
+            ? `<button class="act" data-logs="${esc(c.id)}" data-of="${esc(app.uid)}" data-title="${esc(c.name)}">Logs</button>` : ""}`))}
       ${section("Ports", (d.ports || []).map((p) => `<b>${esc(p.host)}</b> on the NAS → ${esc(p.container)}/${esc(p.protocol)} in the app`))}
       ${section("Storage", (d.volumes || []).map((v) => `<b>${esc(v.destination)}</b>${v.readonly ? " (read only)" : ""}
           <div class="label">${v.type === "volume" ? "Docker volume: " : ""}${esc(v.source)}</div>`))}
@@ -834,8 +977,9 @@ class TrueNASPanel extends HTMLElement {
       ${d.notes ? `<details><summary>TrueNAS notes</summary><div class="pre">${esc(d.notes)}</div></details>` : ""}
       </div>
       <div class="actions"><button class="act" data-close>Close</button></div>`;
-    this._dialog.showModal();
+    if (!this._dialog.open) this._dialog.showModal();
     this._dialog.scrollTop = 0;
+    this._loadStats();
 
     const changes = this._dialog.querySelector("#changes");
     if (!changes) return;
@@ -846,6 +990,71 @@ class TrueNASPanel extends HTMLElement {
         changes.textContent = `${version}\n${changelog || "No release notes."}`;
       })
       .catch((err) => (changes.textContent = `Could not load: ${err?.message || err}`));
+  }
+
+  // A dialog with text fetched on demand
+  async _fetchDialog(heading, message, draw) {
+    const shell = (body, extra = "") => {
+      this._dialog.innerHTML = `<div class="detail"><h3>${esc(heading)}</h3>${body}</div>
+        <div class="actions">${extra}<button class="act" data-close>Close</button></div>`;
+    };
+    shell(`<p class="label">Loading…</p>`);
+    if (!this._dialog.open) this._dialog.showModal();
+    const token = (this._fetching = {});
+    try {
+      const reply = await this._hass.callWS({ entry_id: this._inst.entry_id, ...message });
+      // Ignore an answer for a dialog that has since changed
+      if (token === this._fetching && this._dialog.querySelector("h3")?.textContent === heading) draw(reply, shell);
+    } catch (err) {
+      shell(`<p class="bad">${esc(err?.message || err)}</p>`);
+    }
+  }
+
+  _showError(kind, uid, title) {
+    this._fetchDialog(`Why ${title} failed`, { type: "truenas/task_error", kind, uid }, ({ error, log }, shell) =>
+      shell(`${error ? `<pre class="log">${esc(error)}</pre>` : ""}${log ? `<h4>Output</h4><pre class="log">${esc(log)}</pre>` : ""}
+        ${error || log ? "" : `<p class="label">TrueNAS kept no details. It forgets them when it restarts.</p>`}`));
+  }
+
+  _showLogs(uid, containerId, name) {
+    this._fetchDialog(`Logs: ${name}`, { type: "truenas/app_logs", uid, container_id: containerId }, (text, shell) => {
+      shell(`<p class="label">Last 200 lines.</p><pre class="log">${esc(text || "Nothing logged.")}</pre>`,
+        `<button class="act" data-logs="${esc(containerId)}" data-of="${esc(uid)}" data-title="${esc(name)}">Refresh</button>
+         <button class="act" data-app="${esc(uid)}">Back</button>`);
+      const log = this._dialog.querySelector("pre.log");
+      log.scrollTop = log.scrollHeight;
+    });
+  }
+
+  _showSnapshots(uid) {
+    const dataset = this._inst.dataset.find((d) => d.uid === uid);
+    if (!dataset) return;
+    this._fetchDialog(`Snapshots of ${dataset.name}`, { type: "truenas/snapshots", uid }, ({ total, snapshots }, shell) =>
+      shell(snapshots.length
+        ? `<p class="label">${total} snapshot${total === 1 ? "" : "s"}${total > snapshots.length ? `, newest ${snapshots.length} shown` : ""}.</p>
+          ${snapshots.map((n) => `<div class="item row"><div class="grow"><div>${esc(n.name)}</div>
+            <div class="label">${n.created ? esc(when(n.created * 1000)) : ""} · ${bytes(n.used)} used</div></div>
+            ${this._hass.user?.is_admin ? `<button class="act danger" data-delete="${esc(n.id)}" data-of="${esc(uid)}">Delete</button>` : ""}</div>`).join("")}`
+        : `<p class="label">No snapshots.</p>`));
+  }
+
+  // Deleting can't be undone, so it takes a second tap
+  async _deleteSnapshot(button) {
+    if (!button.dataset.sure) {
+      button.dataset.sure = "1";
+      button.textContent = "Tap again to delete";
+      button.classList.add("solid");
+      return;
+    }
+    button.disabled = true;
+    const { delete: snapshot, of: uid } = button.dataset;
+    try {
+      await this._hass.callWS({ type: "truenas/delete_snapshot", entry_id: this._inst.entry_id, uid, snapshot });
+      this._notify("Snapshot deleted");
+    } catch (err) {
+      this._notify(`Could not delete: ${err?.message || err}`);
+    }
+    this._showSnapshots(uid);
   }
 
   async _rollback(uid) {
@@ -881,7 +1090,8 @@ class TrueNASPanel extends HTMLElement {
   _datasetButtons(d) {
     return `<button class="act" data-graph="${esc(d.used_entity)}" data-title="${esc(d.name)} used"
         ${d.used_entity ? "" : "disabled"}>Graph</button>
-      ${this._button("Snapshot", "dataset", "snapshot", d.uid)}`;
+      ${this._button("Snapshot", "dataset", "snapshot", d.uid)}
+      <button class="act" data-snaps="${esc(d.uid)}">Snapshots</button>`;
   }
 
   _datasetCard(d, label) {
@@ -967,8 +1177,8 @@ class TrueNASPanel extends HTMLElement {
         )
       : this._datasetLevel(tree);
     return `${this._hass.user?.is_admin
-      ? `<p class="label">Choose which datasets are monitored with <b>Configure</b> on the
-          <a href="/config/integrations/integration/truenas" data-nav="/config/integrations/integration/truenas">TrueNAS integration</a>.</p>`
+      ? `<p class="label">Choose which datasets are monitored in
+          <button class="link" data-tab="settings">settings</button>.</p>`
       : ""}
       <div class="toolbar"><input id="search" type="search" placeholder="Filter datasets" value="${esc(this._search)}"></div>
       ${view}`;
@@ -1092,12 +1302,15 @@ class TrueNASPanel extends HTMLElement {
           ["App", (a) => this._appLink(a)],
           ["State", state],
           ["Uptime", (a) => esc(this._uptime(a) || "—")],
+          ["CPU", (a) => this._live(a, "cpu"), true],
+          ["Memory", (a) => this._live(a, "memory"), true],
           ["Version", (a) => `${esc(a.human_version)}${update(a)}`],
           ["", (a) => this._actions(buttons(a))],
         ],
         card: (a) => `<div class="card ${this._hasUpdate(a) ? "update" : ""}" data-match="${esc(a.name.toLowerCase())}">
           <div class="row"><div class="grow">${this._appLink(a, `<div class="label">${esc(a.human_version)}${
-              this._uptime(a) ? ` · up ${esc(this._uptime(a))}` : ""}</div>${update(a)}`)}</div>${state(a)}</div>
+              this._uptime(a) ? ` · up ${esc(this._uptime(a))}` : ""}</div>${a.state === "RUNNING"
+                ? `<div class="label">CPU ${this._live(a, "cpu")} · ${this._live(a, "memory")}</div>` : ""}${update(a)}`)}</div>${state(a)}</div>
           ${this._actions(buttons(a))}</div>`,
       })}`;
   }
@@ -1120,7 +1333,9 @@ class TrueNASPanel extends HTMLElement {
     const progress = (t) => (running(t) && t.job_percent
       ? this._meter(t.job_percent).replace(/ class="(bad|warn)"/, "")
       : "");
-    const buttons = (t) => (running(t) && abort
+    const why = (t) => (failed(t) && this._hass.user?.is_admin
+      ? `<button class="act" data-why="${esc(t.uid)}" data-task="${kind}" data-title="${esc(label(t))}">Why?</button>` : "");
+    const buttons = (t) => why(t) + (running(t) && abort
       ? this._button("Abort", kind, "abort", t.uid, { danger: true })
       : this._button("Run now", kind, "run", t.uid, { disabled: running(t) || (cron && !t.enabled) }));
     const off = (t) => (t.enabled ? "" : this._pill("Schedule disabled", "idle"));
@@ -1470,6 +1685,14 @@ class TrueNASPanel extends HTMLElement {
       this._showGraph(d.graph, d.title);
     } else if (d.close !== undefined) {
       this._dialog.close();
+    } else if (d.why !== undefined) {
+      this._showError(d.task, d.why, d.title);
+    } else if (d.logs !== undefined) {
+      this._showLogs(d.of, d.logs, d.title);
+    } else if (d.snaps !== undefined) {
+      this._showSnapshots(d.snaps);
+    } else if (d.delete !== undefined) {
+      this._deleteSnapshot(el);
     } else if (d.app !== undefined) {
       this._appDetails(d.app);
     } else if (d.rollback !== undefined) {

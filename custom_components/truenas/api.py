@@ -8,6 +8,7 @@ API Documentation: https://www.truenas.com/docs/api/
 
 from logging import getLogger
 from threading import Lock
+from time import monotonic
 from typing import Any
 
 import ssl
@@ -261,6 +262,64 @@ class TrueNASAPI(object):
             self.query("system.info")
 
         return self._connected, self._error
+
+    # ---------------------------
+    #   stream
+    # ---------------------------
+    def stream(
+        self, name: str, *, limit: int, idle: float = 1.0, timeout: float = 10.0
+    ) -> list:
+        """Subscribe to an event source and return what it sends.
+
+        Uses its own connection, so events never mix with query replies. Stops
+        after limit events, a quiet spell following the first one, or timeout.
+        Raises OSError or RuntimeError when TrueNAS refuses or can't be reached.
+        """
+        if self._use_ssl and self._ssl_context is None:
+            self._ssl_context = self._build_ssl_context()
+
+        kwargs = {"max_size": 16777216, "open_timeout": 10}
+        if self._use_ssl:
+            kwargs["ssl"] = self._ssl_context
+            if not self._ssl_verify:
+                kwargs["server_hostname"] = None
+
+        events: list = []
+        try:
+            with connect(self._url, **kwargs) as socket:
+
+                def send(msg_id: int, method: str, params: list) -> None:
+                    socket.send(
+                        json.dumps(
+                            {"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params}
+                        )
+                    )
+
+                send(0, "auth.login_with_api_key", [self._api_key])
+                if not json.loads(socket.recv(timeout=10)).get("result"):
+                    raise RuntimeError("TrueNAS refused the API key")
+                send(1, "core.subscribe", [name])
+
+                end = monotonic() + timeout
+                while len(events) < limit and (left := end - monotonic()) > 0:
+                    try:
+                        data = json.loads(
+                            socket.recv(timeout=min(left, idle) if events else left)
+                        )
+                    except TimeoutError:
+                        break
+                    params = data.get("params") or {}
+                    error = data.get("error") or params.get("error")
+                    if error:
+                        reason = (error.get("data") or error).get("reason")
+                        raise RuntimeError(reason or "TrueNAS refused the request")
+                    if data.get("method") == "collection_update":
+                        events.append(params.get("fields"))
+        except (RuntimeError, OSError):
+            raise
+        except Exception as err:
+            raise RuntimeError(str(err)) from err
+        return events
 
     # ---------------------------
     #   query

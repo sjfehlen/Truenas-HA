@@ -1,12 +1,13 @@
 """Panel feed, live entity rebuild, cleanup, actions and webhook."""
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry, async_capture_events
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_capture_events, async_mock_service
 
 from homeassistant.components.repairs import DOMAIN as REPAIRS
 from homeassistant.helpers import entity_registry as er, issue_registry as ir
 from homeassistant.setup import async_setup_component
 
 from custom_components.truenas.const import DOMAIN, ORPHAN_REFRESHES
+from custom_components.truenas.problems import find_problems
 
 
 async def setup(hass):
@@ -411,3 +412,118 @@ async def test_app_details_and_uptime(hass, nas, hass_ws_client, hass_read_only_
     assert (await reader.receive_json())["success"]
     seen = (await reader.receive_json())["event"]["instances"][0]["app"][0]
     assert seen["details"]["notes"] == ""
+
+
+async def command(client, msg_id, name, entry_id, **fields):
+    await client.send_json({"id": msg_id, "type": f"truenas/{name}", "entry_id": entry_id, **fields})
+    return await client.receive_json()
+
+
+async def test_panel_settings(hass, nas, hass_ws_client, hass_read_only_access_token):
+    nas.data["pool.dataset.query"][0]["used"]["parsed"] = 85
+    nas.data["pool.dataset.query"][0]["available"]["parsed"] = 15
+    entry, coordinator = await setup(hass)
+    entry_id = entry.entry_id
+    client = await hass_ws_client(hass)
+
+    reply = await command(client, 1, "settings", entry_id)
+    values = reply["result"]["values"]
+    assert values["pool_warn"] == 80 and "updates" not in values["notify_types"]
+    assert reply["result"]["choices"]["ignored_apps"] == ["mealie"]
+    assert "pool_usage:tank" in find_problems(coordinator)
+
+    bad = {**values, "pool_warn": 95, "pool_critical": 90}
+    assert (await command(client, 2, "save_settings", entry_id, settings=bad))["error"]["code"] == "invalid"
+    bad = {**values, "scrutiny_url": "file:///etc/passwd"}
+    assert (await command(client, 3, "save_settings", entry_id, settings=bad))["error"]["code"] == "invalid"
+
+    new = {**values, "pool_warn": 90, "disk_temp": 25, "refresh_interval": 120, "ignored_apps": ["mealie"]}
+    assert (await command(client, 4, "save_settings", entry_id, settings=new))["success"]
+    await hass.async_block_till_done()
+    coordinator = hass.data[DOMAIN][entry_id]
+    assert coordinator.update_interval.total_seconds() == 120
+    problems = find_problems(coordinator)
+    assert "pool_usage:tank" not in problems and "disk_temp:sda" in problems
+
+    # The Configure dialog must not wipe what only the panel can set
+    flow = await hass.config_entries.options.async_init(entry_id)
+    await hass.config_entries.options.async_configure(flow["flow_id"], {"admin_only": False})
+    await hass.async_block_till_done()
+    assert entry.options["pool_warn"] == 90 and entry.options["ignored_apps"] == ["mealie"]
+
+    reader = await hass_ws_client(hass, hass_read_only_access_token)
+    for msg_id, (name, fields) in enumerate(
+        [
+            ("settings", {}),
+            ("save_settings", {"settings": new}),
+            ("task_error", {"kind": "cronjob", "uid": "5"}),
+            ("app_logs", {"uid": "mealie", "container_id": "c1"}),
+            ("delete_snapshot", {"uid": "tank/a", "snapshot": "tank/a@x"}),
+        ],
+        1,
+    ):
+        reply = await command(reader, msg_id, name, entry_id, **fields)
+        assert reply["error"]["code"] == "unauthorized", name
+
+
+async def test_lookups(hass, nas, hass_ws_client):
+    nas.data["cronjob.query"][0]["command"] = "backup --password hunter2"
+    nas.data["core.get_jobs"] = [{
+        "id": 9, "arguments": [5, True], "state": "FAILED",
+        "error": '[EFAULT] CronTask "backup --password hunter2 > /dev/null" exited with 1 (non-zero) exit status.',
+        "logs_excerpt": "disk full\nExecuted CronTask - backup --password hunter2: disk full",
+    }]
+    app = nas.data["app.query"][0]
+    app["active_workloads"] = {"container_details": [{"id": "c1", "service_name": "web", "state": "running"}]}
+    nas.events = {
+        "app.container_log_follow": [{"data": "\x1b[31mboom\x1b[0m\n"}, {"data": "bye"}],
+        "app.stats": [[{"app_name": "mealie", "cpu_usage": 1.25, "memory": 1000,
+                        "networks": [{"rx_bytes": 5, "tx_bytes": 7}]}]],
+    }
+    nas.data["pool.snapshot.query"] = [
+        {"id": "tank/a@old", "properties": {"creation": {"rawvalue": "100"}, "used": {"rawvalue": "1"}}},
+        {"id": "tank/a@new", "properties": {"creation": {"rawvalue": "200"}, "used": {"rawvalue": "2"}}},
+    ]
+    nas.data["pool.snapshot.delete"] = True
+    entry, _ = await setup(hass)
+    entry_id = entry.entry_id
+    client = await hass_ws_client(hass)
+
+    reply = await command(client, 1, "task_error", entry_id, kind="cronjob", uid="5")
+    assert "hunter2" not in str(reply) and "exited with 1" in reply["result"]["error"]
+    assert reply["result"]["log"].strip() == "disk full"
+
+    reply = await command(client, 2, "app_logs", entry_id, uid="mealie", container_id="c1")
+    assert reply["result"] == "boom\nbye"
+    reply = await command(client, 3, "app_logs", entry_id, uid="mealie", container_id="other")
+    assert reply["error"]["code"] == "action_failed"
+
+    reply = await command(client, 4, "app_stats", entry_id)
+    assert reply["result"]["mealie"] == {"cpu": 1.2, "memory": 1000, "rx": 5, "tx": 7}
+    await command(client, 5, "app_stats", entry_id)
+    assert sum(n.startswith("app.stats") for n in nas.streams) == 1
+
+    reply = await command(client, 6, "snapshots", entry_id, uid="tank/a")
+    assert [s["name"] for s in reply["result"]["snapshots"]] == ["new", "old"]
+    reply = await command(client, 7, "delete_snapshot", entry_id, uid="tank/a", snapshot="tank/b@old")
+    assert reply["error"]["code"] == "action_failed"
+    assert (await command(client, 8, "delete_snapshot", entry_id, uid="tank/a", snapshot="tank/a@old"))["success"]
+    assert [p for m, p in nas.calls if m == "pool.snapshot.delete"] == [["tank/a@old"]]
+
+
+async def test_ups_and_notify_types(hass, nas, hass_ws_client):
+    nas.data["service.query"].append({"id": 2, "service": "ups", "enable": True, "state": "RUNNING"})
+    nas.data["reporting.netdata_get_data"] = [
+        {"name": "upscharge", "aggregations": {"mean": {"charge": 87.4}}},
+        {"name": "upsruntime", "aggregations": {"mean": {"runtime": 1200}}},
+    ]
+    nas.data["alert.list"].append({"uuid": "u2", "klass": "UPSOnBattery", "level": "CRITICAL", "formatted": "on battery"})
+    calls = async_mock_service(hass, "notify", "mobile_app_phone")
+    entry, coordinator = await setup(hass)
+    assert coordinator.ups["charge"] == 87 and coordinator.ups["status"] == "On battery"
+    assert coordinator.ups["load"] is None
+
+    hass.config_entries.async_update_entry(entry, options={"notify": ["mobile_app_phone"], "notify_types": ["apps"]})
+    nas.data["app.query"][0]["state"] = "CRASHED"
+    await refresh(hass, coordinator, 2)
+    assert [c.data["message"] for c in calls] == ["App mealie crashed"]

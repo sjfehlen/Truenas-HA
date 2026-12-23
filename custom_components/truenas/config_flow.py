@@ -196,10 +196,14 @@ class TrueNASOptionsFlow(OptionsFlowWithReload):
 
     async def async_step_init(self, user_input=None) -> ConfigFlowResult:
         """Show and save the settings."""
-        if user_input is not None:
-            return self.async_create_entry(data=user_input)
-
         options = self.config_entry.options
+        if user_input is not None:
+            # Keep the settings only the panel has
+            shown = {CONF_DATASETS, CONF_DATASET_CHILDREN, CONF_IGNORED_SERVICES,
+                     CONF_NOTIFY, CONF_SCRUTINY_URL, CONF_ADMIN_ONLY}
+            kept = {k: v for k, v in options.items() if k not in shown}
+            return self.async_create_entry(data={**kept, **user_input})
+
         selected = options.get(CONF_DATASETS, [])
         coordinator = self.hass.data.get(DOMAIN, {}).get(self.config_entry.entry_id)
         # Keep picked datasets listed even while TrueNAS does not report them

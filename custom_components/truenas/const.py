@@ -47,6 +47,43 @@ CONF_DATASETS = "datasets"
 CONF_DATASET_CHILDREN = "dataset_children"
 # Option: services that are off on purpose and never flagged
 CONF_IGNORED_SERVICES = "ignored_services"
+# Option: apps that are stopped on purpose
+CONF_IGNORED_APPS = "ignored_apps"
+# Options: how full a pool gets before it is a problem, in percent
+CONF_POOL_WARN = "pool_warn"
+CONF_POOL_CRITICAL = "pool_critical"
+# Option: disk temperature in Celsius that is a problem; 0 is off
+CONF_DISK_TEMP = "disk_temp"
+# Option: which problems are sent to phones
+CONF_NOTIFY_TYPES = "notify_types"
+NOTIFY_TYPES = (
+    "pool",
+    "disks",
+    "tasks",
+    "apps",
+    "services",
+    "alerts",
+    "offline",
+    "updates",
+)
+# Option: seconds between checks of TrueNAS
+CONF_REFRESH = "refresh_interval"
+
+DEFAULTS = {
+    CONF_DATASETS: [],
+    CONF_DATASET_CHILDREN: True,
+    CONF_IGNORED_SERVICES: [],
+    CONF_IGNORED_APPS: [],
+    CONF_NOTIFY: [],
+    # Updates are not a problem, so they are only sent when asked for
+    CONF_NOTIFY_TYPES: [t for t in NOTIFY_TYPES if t != "updates"],
+    CONF_SCRUTINY_URL: "",
+    CONF_ADMIN_ONLY: True,
+    CONF_POOL_WARN: 80,
+    CONF_POOL_CRITICAL: 90,
+    CONF_DISK_TEMP: 0,
+    CONF_REFRESH: 60,
+}
 
 TO_REDACT = {
     "webhook_id",

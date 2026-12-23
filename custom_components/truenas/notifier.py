@@ -11,10 +11,27 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 
-from .const import CONF_NOTIFY, DOMAIN, OFFLINE_DELAY
-from .problems import find_problems
+from .const import CONF_NOTIFY, CONF_NOTIFY_TYPES, DEFAULTS, DOMAIN, OFFLINE_DELAY
+from .problems import find_problems, pending_updates
 
 _LOGGER = getLogger(__name__)
+
+# How a problem's key starts, mapped to the type the user picks
+KEY_TYPES = {
+    "pool": "pool",
+    "pool_usage": "pool",
+    "disk": "disks",
+    "disk_temp": "disks",
+    "cloudsync": "tasks",
+    "cronjob": "tasks",
+    "rsynctask": "tasks",
+    "replication": "tasks",
+    "snapshottask": "tasks",
+    "app": "apps",
+    "service": "services",
+    "alert": "alerts",
+    "update": "updates",
+}
 
 
 class ProblemNotifier:
@@ -43,6 +60,23 @@ class ProblemNotifier:
         """Remember what was already sent, so a restart doesn't repeat it."""
         self._sent = set((await self._store.async_load() or {}).get("sent", []))
 
+    @property
+    def _types(self) -> list[str]:
+        return self.coordinator.config_entry.options.get(
+            CONF_NOTIFY_TYPES, DEFAULTS[CONF_NOTIFY_TYPES]
+        )
+
+    def _wanted(self) -> dict[str, str]:
+        """Problems, and updates if asked for, of the picked types."""
+        found = find_problems(self.coordinator)
+        for name in pending_updates(self.hass, self.coordinator):
+            found[f"update:{name}"] = f"Update available for {name}"
+        return {
+            key: message
+            for key, message in found.items()
+            if KEY_TYPES.get(key.split(":", 1)[0]) in self._types
+        }
+
     @callback
     def async_stop(self) -> None:
         """Cancel the pending offline message."""
@@ -57,7 +91,11 @@ class ProblemNotifier:
             return
 
         if not self.coordinator.last_update_success:
-            if not self._offline_timer and "offline" not in self._sent:
+            if (
+                "offline" in self._types
+                and not self._offline_timer
+                and "offline" not in self._sent
+            ):
                 self._offline_timer = async_call_later(
                     self.hass, OFFLINE_DELAY, self._async_offline
                 )
@@ -65,7 +103,7 @@ class ProblemNotifier:
 
         self.async_stop()
         self.coordinator.config_entry.async_create_task(
-            self.hass, self._async_update(find_problems(self.coordinator))
+            self.hass, self._async_update(self._wanted())
         )
 
     async def _async_offline(self, _now) -> None:

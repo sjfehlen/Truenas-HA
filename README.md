@@ -4,8 +4,8 @@ This is an updated version of the TrueNAS integration for Home Assistant, compat
 
 ## Sidebar panel
 
-The sidebar gets a **TrueNAS** entry (admins only unless you turn that off under the
-integration's **Configure** button) with five tabs:
+The sidebar gets a **TrueNAS** entry (admins only unless you turn that off in its
+settings) with five tabs:
 
 | Tab | What's in it |
 | --- | --- |
@@ -18,9 +18,14 @@ integration's **Configure** button) with five tabs:
 Tap an app's name for its containers, ports, storage and update notes. Uptime is counted
 by the integration, because TrueNAS doesn't report it.
 
+Admins change settings from the icon in the top right: warning levels, what gets sent to
+phones, things that are off on purpose, monitored datasets and more. Failed tasks show
+why, apps show their logs and live use, datasets list their snapshots, and a UPS shows
+under System. Errors, logs, deleting snapshots and settings are for admins only.
+
 Wide screens show lists as tables; phones show cards with the tabs along the bottom.
 
-Disk health works from TrueNAS alone. Adding a Scrutiny address under **Configure** is
+Disk health works from TrueNAS alone. Adding a Scrutiny address in the panel's settings is
 optional and adds SMART results.
 
 *All names and numbers in the screenshots are made up.*
@@ -37,6 +42,8 @@ optional and adds SMART results.
 
 ![Datasets](docs/screenshots/datasets.png)
 
+![Settings](docs/screenshots/settings.png)
+
 ![Tasks](docs/screenshots/tasks.png)
 
 <p>
@@ -48,7 +55,7 @@ optional and adds SMART results.
 
 ### Phone notifications and widgets
 
-Pick devices under **Configure > Send problems to** to get a push for new problems.
+Pick phones and what to send about in the panel's settings to get a push for new problems.
 For home screen widgets, use the Home Assistant app with the `problems`, `updates`,
 `apps running` and pool `usage` sensors.
 

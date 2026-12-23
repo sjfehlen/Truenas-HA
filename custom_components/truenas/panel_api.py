@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from time import monotonic
 from typing import Any
 
 import voluptuous as vol
@@ -14,9 +15,19 @@ from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
+from . import lookups, settings
 from .actions import rollback_versions, run_action, upgrade_summary
 from .cleanup import PLATFORM_TYPES
-from .const import CONF_IGNORED_SERVICES, CONF_SCRUTINY_URL, DOMAIN, SIGNAL_UPDATED
+from .const import (
+    CONF_DISK_TEMP,
+    CONF_IGNORED_APPS,
+    CONF_IGNORED_SERVICES,
+    CONF_POOL_CRITICAL,
+    CONF_POOL_WARN,
+    CONF_SCRUTINY_URL,
+    DOMAIN,
+    SIGNAL_UPDATED,
+)
 from .datasets import is_monitored
 from .entity import build_unique_id
 from .hooks import async_webhook_url
@@ -90,6 +101,16 @@ def build_instance(
         }
         if coordinator.scrutiny
         else None,
+        "ups": coordinator.ups,
+        "limits": {
+            key: settings.current(coordinator.config_entry.options)[key]
+            for key in (
+                CONF_POOL_WARN,
+                CONF_POOL_CRITICAL,
+                CONF_DISK_TEMP,
+                CONF_IGNORED_APPS,
+            )
+        },
         # The webhook address is a secret
         "webhook_url": async_webhook_url(hass, coordinator.config_entry)
         if is_admin
@@ -254,6 +275,98 @@ async def ws_upgrade_summary(hass, connection, msg) -> None:
     connection.send_result(msg["id"], summary)
 
 
+def _command(name: str, fields: dict, handler, admin: bool = False) -> tuple:
+    """A websocket command about one TrueNAS; handler returns the reply."""
+
+    @websocket_api.async_response
+    async def run(hass, connection, msg) -> None:
+        _check_access(hass, connection)
+        if admin and not connection.user.is_admin:
+            raise Unauthorized
+
+        coordinator = hass.data.get(DOMAIN, {}).get(msg["entry_id"])
+        if coordinator is None:
+            connection.send_error(msg["id"], "not_found", "TrueNAS is not loaded")
+            return
+
+        try:
+            result = await handler(hass, coordinator, msg)
+        except vol.Invalid as err:
+            connection.send_error(msg["id"], "invalid", err.msg)
+        except (HomeAssistantError, OSError, RuntimeError) as err:
+            connection.send_error(msg["id"], "action_failed", str(err))
+        else:
+            connection.send_result(msg["id"], result)
+
+    command = f"{DOMAIN}/{name}"
+    schema = websocket_api.BASE_COMMAND_MESSAGE_SCHEMA.extend(
+        {vol.Required("type"): command, vol.Required("entry_id"): str, **fields}
+    )
+    return command, run, schema
+
+
+def _blocking(function, *names):
+    async def handler(hass, coordinator, msg):
+        return await hass.async_add_executor_job(
+            function, coordinator, *(msg[n] for n in names)
+        )
+
+    return handler
+
+
+async def _get_settings(hass, coordinator, msg):
+    return settings.read(hass, coordinator)
+
+
+async def _set_settings(hass, coordinator, msg):
+    settings.save(hass, coordinator, msg["settings"])
+
+
+async def _app_stats(hass, coordinator, msg):
+    # Asking TrueNAS takes seconds, so panels share the answer
+    async with coordinator.stats_lock:
+        taken, stats = coordinator.stats
+        if monotonic() - taken > 5:
+            stats = await hass.async_add_executor_job(lookups.app_stats, coordinator)
+            coordinator.stats = (monotonic(), stats)
+    return stats
+
+
+async def _delete_snapshot(hass, coordinator, msg):
+    await hass.async_add_executor_job(
+        lookups.delete_snapshot, coordinator, msg["uid"], msg["snapshot"]
+    )
+
+
+UID = {vol.Required("uid"): str}
+
+COMMANDS = (
+    _command("settings", {}, _get_settings, admin=True),
+    _command("save_settings", {vol.Required("settings"): dict}, _set_settings, admin=True),
+    # Errors, logs and deleting stay with admins: they can expose or lose data
+    _command(
+        "task_error",
+        {vol.Required("kind"): str, **UID},
+        _blocking(lookups.task_error, "kind", "uid"),
+        admin=True,
+    ),
+    _command(
+        "app_logs",
+        {vol.Required("container_id"): str, **UID},
+        _blocking(lookups.app_logs, "uid", "container_id"),
+        admin=True,
+    ),
+    _command("app_stats", {}, _app_stats),
+    _command("snapshots", UID, _blocking(lookups.snapshots, "uid")),
+    _command(
+        "delete_snapshot",
+        {vol.Required("snapshot"): str, **UID},
+        _delete_snapshot,
+        admin=True,
+    ),
+)
+
+
 @callback
 def async_register_websocket(hass: HomeAssistant) -> None:
     """Register the panel's websocket commands."""
@@ -261,3 +374,5 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_action)
     websocket_api.async_register_command(hass, ws_rollback_versions)
     websocket_api.async_register_command(hass, ws_upgrade_summary)
+    for command in COMMANDS:
+        websocket_api.async_register_command(hass, *command)

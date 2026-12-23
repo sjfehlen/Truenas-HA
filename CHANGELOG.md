@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.12.0] - 2026-12-23
+
+### Added
+- Settings are edited in the panel (admins only), including new ones: pool fill and disk
+  temperature warnings, which problems are sent to phones (updates can be added), apps
+  stopped on purpose and how often TrueNAS is checked.
+- "Why?" on a failed task shows its error and output (admins). Cron commands are removed.
+- Container logs from an app's details (admins).
+- Live CPU, memory and network use of apps.
+- A dataset's snapshots can be listed and, by admins, deleted.
+- UPS charge, runtime, load and power state under System.
+
+### Changed
+- A pool over its warning level now counts in the problems sensor and notifications.
+
 ## [2.11.0] - 2026-12-23
 
 ### Changed
