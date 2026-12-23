@@ -20,6 +20,7 @@ const RANGES = {
 };
 
 const SERIES_COLORS = ["#2a78d6", "#eb6834"];
+const HUES = ["#2a78d6", "#1baf7a", "#eda100", "#008300", "#4a3aa7", "#e34948", "#e87ba4", "#eb6834"];
 const CHART_TTL = 5 * 60 * 1000;
 
 const esc = (value) =>
@@ -110,6 +111,13 @@ button.problem, button.stat { display:block; width:100%; font:inherit; color:inh
 button.problem { border-left:4px solid var(--warning-color, #b26a00); }
 button.problem.bad { border-left-color:var(--error-color); }
 .stats { margin-top:12px; }
+.card.update { border:2px solid var(--warning-color, #b26a00); }
+.card.banner.update { border-left-width:4px; margin-bottom:12px; }
+.grid.wide { grid-template-columns:repeat(auto-fill, minmax(min(560px, 100%), 1fr)); }
+.sankey svg { display:block; margin-top:10px; height:auto; }
+.sankey text { font-size:12px; fill:var(--primary-text-color); }
+.sankey text.size { font-size:11px; fill:var(--secondary-text-color); }
+.sankey [data-focus]:not(button) { cursor:pointer; }
 .banner.info { border-left-color:var(--primary-color); }
 details summary { cursor:pointer; min-height:32px; font-weight:500; line-height:32px; }
 .item { border-top:1px solid var(--divider-color); padding:8px 0; }
@@ -151,6 +159,7 @@ class TrueNASPanel extends HTMLElement {
     this._search = "";
     this._busy = new Set();
     this._open = new Set();
+    this._focus = new Map();
     this._charts = new Map();
     this._unsub = null;
     this._connection = null;
@@ -301,6 +310,7 @@ class TrueNASPanel extends HTMLElement {
       input?.focus();
       input?.setSelectionRange(input.value.length, input.value.length);
     }
+    this._drawSankeys(inst);
     this._drawCharts(this._main);
     this.scrollTop = scroll;
   }
@@ -339,9 +349,9 @@ class TrueNASPanel extends HTMLElement {
     return `<div class="meter"><i class="${tone}" style="width:${p}%"></i></div>`;
   }
 
-  _button(label, kind, action, uid, { danger = false, disabled = false } = {}) {
+  _button(label, kind, action, uid, { danger = false, solid = false, disabled = false } = {}) {
     const busy = this._busy.has(`${kind}.${uid ?? ""}`);
-    return `<button class="act ${danger ? "danger" : ""}" data-kind="${kind}" data-action="${action}"
+    return `<button class="act ${danger ? "danger" : ""} ${solid ? "solid" : ""}" data-kind="${kind}" data-action="${action}"
       data-uid="${esc(uid ?? "")}" ${disabled || busy ? "disabled" : ""}>${busy ? "Working…" : label}</button>`;
   }
 
@@ -380,7 +390,7 @@ class TrueNASPanel extends HTMLElement {
       add("tasks", `${t.type} "${t.title}" failed`));
     inst.vm.filter((v) => v.autostart && !v.running).forEach((v) =>
       add("services", `VM ${v.name} should be running`, "warn"));
-    inst.service.filter((v) => v.enable && !v.running).forEach((v) =>
+    inst.service.filter((v) => v.enable && !v.running && !v.ignored).forEach((v) =>
       add("services", `Service ${v.service} starts at boot but is stopped`, "warn"));
     return out;
   }
@@ -393,6 +403,37 @@ class TrueNASPanel extends HTMLElement {
       ...of("Replication", inst.replication, (t) => t.name),
       ...of("Snapshot task", inst.snapshottask, (t) => t.dataset),
     ];
+  }
+
+  _hasUpdate(app) {
+    return app.update_available || app.image_updates_available;
+  }
+
+  _updateButton(app) {
+    const action = app.update_available ? "update" : "pull";
+    return this._button("Update", "app", action, app.uid, { solid: true, disabled: app.state !== "RUNNING" });
+  }
+
+  _updateText(app) {
+    if (!app.update_available) return "New container image";
+    return app.latest_version && app.latest_version !== app.version
+      ? `${app.version} → ${app.latest_version}`
+      : "New version";
+  }
+
+  _updates(inst) {
+    const apps = inst.app.filter((a) => this._hasUpdate(a)).sort((a, b) => a.name.localeCompare(b.name));
+    const system = inst.system.update_available
+      ? `<div class="card banner update"><div class="name">TrueNAS ${esc(inst.system.update_version)}</div>
+          <div class="label">Install it from the TrueNAS web page.</div></div>`
+      : "";
+    if (!apps.length && !system) return "";
+    return `<h2>Updates available</h2>${system}<div class="grid">${apps
+      .map((a) => `<div class="card update"><div class="row">${this._logo(a)}
+          <div class="grow"><div class="name">${esc(a.name)}</div>
+            <div class="label">${esc(this._updateText(a))}${a.state === "RUNNING" ? "" : " · start the app to update it"}</div></div>
+          ${this._updateButton(a)}</div></div>`)
+      .join("")}</div>`;
   }
 
   // A count that opens its tab
@@ -411,13 +452,14 @@ class TrueNASPanel extends HTMLElement {
     const stopped = apps.filter((a) => a.state === "STOPPED").length;
     const crashed = apps.filter((a) => a.state === "CRASHED").length;
     const other = apps.length - running - stopped - crashed;
-    const updates = apps.filter((a) => a.update_available).length + (inst.system.update_available ? 1 : 0);
+    const updates = apps.filter((a) => this._hasUpdate(a)).length + (inst.system.update_available ? 1 : 0);
     const tasks = this._allTasks(inst);
     const failed = tasks.filter((t) => ["FAILED", "ERROR"].includes(t.state)).length;
     const busy = tasks.filter((t) => ["RUNNING", "WAITING"].includes(t.state)).length;
     const healthy = inst.pool.filter((p) => p.healthy).length;
     const vms = inst.vm.filter((v) => v.running).length;
     const services = inst.service.filter((v) => v.running).length;
+    const down = inst.service.filter((v) => v.enable && !v.running && !v.ignored).length;
 
     return `
       <div class="card banner ${total ? "bad" : "good"}">
@@ -427,6 +469,7 @@ class TrueNASPanel extends HTMLElement {
       ${problems
         .map((p) => `<button class="card banner problem ${p.tone === "bad" ? "bad" : ""}" data-tab="${p.tab}">${esc(p.text)}</button>`)
         .join("")}
+      ${this._updates(inst)}
       <div class="tiles stats">
         ${this._stat("apps", "Apps running", `${running} of ${apps.length}`,
           [`${stopped} stopped`, crashed ? `${crashed} crashed` : "", other ? `${other} changing` : ""].filter(Boolean).join(" · "),
@@ -436,8 +479,8 @@ class TrueNASPanel extends HTMLElement {
           healthy < inst.pool.length ? "needs attention" : "no faults", healthy < inst.pool.length ? "bad" : "")}
         ${this._stat("tasks", "Failed tasks", failed, `${busy} running · ${tasks.length} total`, failed ? "bad" : "")}
         ${this._stat("services", "VMs running", `${vms} of ${inst.vm.length}`, `${inst.vm.length - vms} stopped`)}
-        ${this._stat("services", "Services running", `${services} of ${inst.service.length}`,
-          `${inst.service.length - services} stopped`)}
+        ${this._stat("services", "Services running", services,
+          down ? `${down} expected but stopped` : "nothing unexpected", down ? "warn" : "")}
       </div>
       ${inst.alert.length ? `<h2>TrueNAS alerts</h2>${this._alerts(inst.alert)}` : ""}`;
   }
@@ -484,7 +527,7 @@ class TrueNASPanel extends HTMLElement {
     return `
       <h2>Monitoring and access</h2>
       <div class="card">
-        <div class="label">Pick which datasets are monitored, and whether only admins can open this panel.</div>
+        <div class="label">Pick monitored datasets, services that are off on purpose, and whether only admins can open this panel.</div>
         <div class="actions"><a href="${config}" data-nav="${config}">Open the TrueNAS integration, then Configure</a></div>
       </div>
       <h2>Alert webhook</h2>
@@ -545,6 +588,11 @@ class TrueNASPanel extends HTMLElement {
     return `
       <h2>Pools</h2>
       <div class="grid">${inst.pool.map((p) => this._poolCard(p, true)).join("")}</div>
+      <h2>Breakdown</h2>
+      <div class="grid wide">${inst.pool
+        .filter((p) => inst.dataset.some((d) => d.pool === p.name))
+        .map((p) => `<div class="card sankey" data-sankey="${esc(p.name)}"></div>`)
+        .join("")}</div>
       <h2>Free space</h2>
       <div class="toolbar">${this._rangePicker()}</div>
       <div class="grid">${inst.pool.map((p) => this._chart(p.name, [{ id: p.free_entity, label: "Free" }])).join("")}</div>
@@ -576,8 +624,11 @@ class TrueNASPanel extends HTMLElement {
   }
 
   _apps(inst) {
-    const apps = [...inst.app].sort((a, b) => a.name.localeCompare(b.name));
-    const updates = apps.filter((a) => a.update_available).length;
+    // Apps waiting for an update come first
+    const apps = [...inst.app].sort(
+      (a, b) => this._hasUpdate(b) - this._hasUpdate(a) || a.name.localeCompare(b.name)
+    );
+    const updates = apps.filter((a) => this._hasUpdate(a)).length;
     return `
       <div class="toolbar"><input id="search" type="search" placeholder="Filter ${apps.length} apps" value="${esc(this._search)}">
         ${updates ? this._pill(`${updates} update${updates > 1 ? "s" : ""}`, "warn") : ""}</div>
@@ -586,15 +637,16 @@ class TrueNASPanel extends HTMLElement {
           const running = a.state === "RUNNING";
           const tone = running ? "good" : a.state === "CRASHED" ? "bad" : a.state === "STOPPED" ? "idle" : "warn";
           const portal = /^https?:\/\//.test(a.portal) ? a.portal : "";
-          return `<div class="card" data-match="${esc(a.name.toLowerCase())}">
+          return `<div class="card ${this._hasUpdate(a) ? "update" : ""}" data-match="${esc(a.name.toLowerCase())}">
             <div class="row">${this._logo(a)}<div class="grow"><div class="name">${esc(a.name)}</div>
-              <div class="label">${esc(a.human_version)}</div></div>${this._pill(a.state, tone)}</div>
+              <div class="label">${esc(a.human_version)}</div>
+              ${this._hasUpdate(a) ? `<div class="label warn">Update: ${esc(this._updateText(a))}</div>` : ""}</div>${this._pill(a.state, tone)}</div>
             <div class="actions">
               ${running || a.state === "CRASHED" || a.state === "DEPLOYING"
                 ? this._button("Stop", "app", "stop", a.uid, { danger: true })
                 : this._button("Start", "app", "start", a.uid)}
               ${running || a.state === "CRASHED" ? this._button("Restart", "app", "restart", a.uid) : ""}
-              ${a.update_available ? this._button("Update", "app", "update", a.uid, { disabled: !running }) : ""}
+              ${this._hasUpdate(a) ? this._updateButton(a) : ""}
               ${portal ? `<a href="${esc(portal)}" target="_blank" rel="noopener noreferrer"><button class="act">Open</button></a>` : ""}
             </div></div>`;
         })
@@ -648,7 +700,7 @@ class TrueNASPanel extends HTMLElement {
       <div class="grid">${services
         .map((s) => `<div class="card">
           <div class="row"><div class="grow"><div class="name">${esc(s.service)}</div>
-            <div class="label">${s.enable ? "Starts at boot" : "Manual start"}</div></div>
+            <div class="label">${s.ignored ? "Off on purpose is fine" : s.enable ? "Starts at boot" : "Manual start"}</div></div>
             ${this._pill(s.state, s.running ? "good" : "idle")}</div>
           <div class="actions">${s.running
             ? this._button("Stop", "service", "stop", s.uid, { danger: true }) + this._button("Restart", "service", "restart", s.uid)
@@ -765,9 +817,131 @@ class TrueNASPanel extends HTMLElement {
     };
   }
 
+  // ---------------------------------------------------------------- sankey
+
+  // The pool, then datasets nested under their nearest monitored parent. Space
+  // not covered by a listed dataset becomes "Other", so totals always add up.
+  _tree(inst, pool) {
+    const root = { id: pool.name, name: pool.name, value: pool.total, children: [] };
+    const nodes = new Map([[root.id, root]]);
+    inst.dataset
+      .filter((d) => d.pool === pool.name && d.id !== pool.name)
+      .sort((a, b) => a.id.split("/").length - b.id.split("/").length)
+      .forEach((d) => {
+        const parts = d.id.split("/");
+        let parent = root;
+        for (let i = parts.length - 1; i > 0; i -= 1) {
+          const found = nodes.get(parts.slice(0, i).join("/"));
+          if (found) {
+            parent = found;
+            break;
+          }
+        }
+        const node = { id: d.id, name: d.id.slice(parent.id.length + 1), value: Number(d.used) || 0, children: [] };
+        nodes.set(d.id, node);
+        parent.children.push(node);
+      });
+
+    const used = pool.total - pool.available;
+    nodes.forEach((node) => {
+      if (!node.children.length) return;
+      node.children.sort((a, b) => b.value - a.value);
+      const listed = node.children.reduce((sum, c) => sum + c.value, 0);
+      const rest = (node === root ? used : node.value) - listed;
+      if (rest > node.value * 0.005) node.children.push({ name: "Other", value: rest, muted: true, children: [] });
+    });
+    root.children.push({ name: "Free", value: pool.available, muted: true, children: [] });
+    return { root, nodes };
+  }
+
+  // Keep the chart readable: the largest few, the rest as one
+  _top(children) {
+    const real = children.filter((c) => !c.muted);
+    if (real.length <= 7) return children;
+    const small = real.slice(6);
+    return [
+      ...real.slice(0, 6),
+      { name: `${small.length} smaller`, value: small.reduce((sum, c) => sum + c.value, 0), muted: true, children: [] },
+      ...children.filter((c) => c.muted),
+    ];
+  }
+
+  _drawSankeys(inst) {
+    this._main.querySelectorAll("[data-sankey]").forEach((el) => {
+      const pool = inst.pool.find((p) => p.name === el.dataset.sankey);
+      const { root, nodes } = this._tree(inst, pool);
+      const focus = nodes.get(this._focus.get(pool.name)) || root;
+      el.innerHTML = this._sankey(pool, root, focus, Math.max(280, el.clientWidth - 30));
+    });
+  }
+
+  _sankey(pool, root, focus, width) {
+    const scale = 300 / (focus.value || 1);
+    const height = (node) => Math.max(2, node.value * scale);
+    const gap = 8;
+    const row = 30;
+    const columns = [0, width * 0.3, width * 0.63];
+    const bar = 10;
+    const shapes = [];
+    const labels = [];
+    let bottom = 0;
+
+    const extent = (node, depth) => {
+      const kids = depth < 2 ? this._top(node.children) : [];
+      const below = kids.reduce((sum, c) => sum + extent(c, depth + 1) + gap, -gap);
+      return Math.max(height(node), row, below);
+    };
+
+    const place = (node, depth, y, color) => {
+      const x = columns[depth];
+      const h = height(node);
+      const fill = node.muted ? "var(--divider-color)" : color;
+      const open = node !== focus && node.children.length ? `data-focus="${esc(node.id)}" data-pool="${esc(pool.name)}"` : "";
+      const chars = Math.max(6, Math.floor((width * (depth === 2 ? 0.37 : 0.3) - bar - 8) / 6.5));
+      const name = node.name.length > chars ? `${node.name.slice(0, chars - 1)}…` : node.name;
+      shapes.push(`<rect x="${x}" y="${y}" width="${bar}" height="${h}" rx="2" fill="${fill}" ${open}/>`);
+      labels.push(`<g ${open}><title>${esc(node.name)}: ${bytes(node.value)}</title>
+        <text x="${x + bar + 5}" y="${y + 11}">${esc(name)}${open ? " ›" : ""}</text>
+        <text class="size" x="${x + bar + 5}" y="${y + 24}">${bytes(node.value)}</text></g>`);
+      bottom = Math.max(bottom, y + Math.max(h, row));
+      if (depth >= 2) return;
+
+      let from = y;
+      let to = y;
+      let hue = 0;
+      this._top(node.children).forEach((child) => {
+        // Each first-level dataset gets its own colour, its children inherit it
+        const childColor = depth === 0 && !child.muted ? HUES[hue++ % HUES.length] : color;
+        const ch = height(child);
+        const a = x + bar;
+        const b = columns[depth + 1];
+        const mid = (a + b) / 2;
+        shapes.push(`<path fill="${child.muted ? "var(--divider-color)" : childColor}" opacity=".35"
+          d="M${a},${from}C${mid},${from} ${mid},${to} ${b},${to}V${to + ch}C${mid},${to + ch} ${mid},${from + ch} ${a},${from + ch}Z"/>`);
+        place(child, depth + 1, to, childColor);
+        from += ch;
+        to += extent(child, depth + 1) + gap;
+      });
+    };
+
+    place(focus, 0, 0, "var(--primary-color)");
+    const up = focus === root
+      ? ""
+      : `<button class="act" data-focus="" data-pool="${esc(pool.name)}">Back to ${esc(pool.name)}</button>`;
+    return `<div class="row"><div class="grow name">${esc(focus === root ? pool.name : focus.id)}</div>${up}</div>
+      <svg width="100%" viewBox="0 0 ${width} ${bottom + 4}" role="img" aria-label="${esc(pool.name)} space by dataset">
+        ${shapes.join("")}${labels.join("")}</svg>`;
+  }
+
   // --------------------------------------------------------------- actions
 
   _onClick(ev) {
+    const node = ev.composedPath().find((n) => n.dataset && n.dataset.focus !== undefined);
+    if (node) {
+      this._focus.set(node.dataset.pool, node.dataset.focus);
+      this._render();
+      return;
+    }
     const el = ev.composedPath().find((n) => n instanceof HTMLElement && (n.tagName === "BUTTON" || n.dataset.nav));
     if (!el) return;
     const d = el.dataset;
@@ -813,7 +987,7 @@ class TrueNASPanel extends HTMLElement {
     if (kind === "alert_group") name = `all ${this._klassName(uid)} alerts`;
     else if (kind === "alert") name = `this ${this._klassName(item.klass)} alert`;
     else if (item) name = (kind === "cloudsync" && item.description) || item.name || item.service || item.dataset;
-    const verbs = { start: "Start", stop: "Stop", restart: "Restart", update: "Update", run: "Run", abort: "Abort",
+    const verbs = { start: "Start", stop: "Stop", restart: "Restart", update: "Update", pull: "Update", run: "Run", abort: "Abort",
       snapshot: "Take a snapshot of", dismiss: "Clear", scrub: "Scrub", reboot: "Reboot", shutdown: "Shut down" };
     const notes = [];
     const danger = ["stop", "abort", "reboot", "shutdown"].includes(action) || (kind === "vm" && action === "restart");
@@ -821,6 +995,7 @@ class TrueNASPanel extends HTMLElement {
     if (action === "shutdown") notes.push("You will need to power it on by hand.");
     if (kind === "vm" && action !== "start") notes.push("If this VM runs Home Assistant, this page and all automations stop.");
     if (kind === "app" && action === "update") notes.push(`Upgrades to ${item.latest_version}.`);
+    if (kind === "app" && action === "pull") notes.push("Pulls the new image and redeploys the app.");
     if (kind === "app" && action === "restart") notes.push("The app's containers are redeployed.");
 
     // Host power needs the hostname typed, so a stray tap can't do it

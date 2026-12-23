@@ -221,3 +221,21 @@ async def test_dataset_selection(hass, nas, hass_ws_client):
     await configure({})
     assert disabled() == set()
     assert hass.states.get(prefix + "b").state != "unavailable"
+
+
+async def test_ignored_services_and_image_update(hass, nas, hass_ws_client):
+    entry, _ = await setup(hass)
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    await hass.config_entries.options.async_configure(flow["flow_id"], {"ignored_services": ["cifs"]})
+    await hass.async_block_till_done()
+
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "truenas/subscribe"})
+    await client.receive_json()
+    assert (await client.receive_json())["event"]["instances"][0]["service"][0]["ignored"]
+
+    await client.send_json({"id": 2, "type": "truenas/action", "entry_id": entry.entry_id,
+                            "kind": "app", "action": "pull", "uid": "mealie"})
+    while (await client.receive_json())["type"] != "result":
+        pass
+    assert ("app.pull_images", ["mealie", {"redeploy": True}]) in nas.calls

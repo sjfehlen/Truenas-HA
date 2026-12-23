@@ -31,6 +31,7 @@ from .const import (
     CONF_ADMIN_ONLY,
     CONF_DATASET_CHILDREN,
     CONF_DATASETS,
+    CONF_IGNORED_SERVICES,
     DEFAULT_DEVICE_NAME,
     DEFAULT_HOST,
     DEFAULT_SSL_VERIFY,
@@ -204,6 +205,13 @@ class TrueNASOptionsFlow(OptionsFlowWithReload):
         if coordinator:
             datasets.update(item["id"] for item in coordinator.ds["dataset"].values())
 
+        ignored = options.get(CONF_IGNORED_SERVICES, [])
+        services = set(ignored)
+        if coordinator:
+            services.update(
+                item["service"] for item in coordinator.ds["service"].values()
+            )
+
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
@@ -222,6 +230,16 @@ class TrueNASOptionsFlow(OptionsFlowWithReload):
                         CONF_DATASET_CHILDREN,
                         default=options.get(CONF_DATASET_CHILDREN, True),
                     ): bool,
+                    vol.Optional(
+                        CONF_IGNORED_SERVICES,
+                        description={"suggested_value": ignored},
+                    ): SelectSelector(
+                        SelectSelectorConfig(
+                            options=sorted(services),
+                            multiple=True,
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
                     vol.Required(
                         CONF_ADMIN_ONLY, default=options.get(CONF_ADMIN_ONLY, True)
                     ): bool,

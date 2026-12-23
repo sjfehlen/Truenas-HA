@@ -60,12 +60,14 @@
                 "data": {
                     "admin_only": "Admins only",
                     "datasets": "Datasets to monitor",
-                    "dataset_children": "Include child datasets"
+                    "dataset_children": "Include child datasets",
+                    "ignored_services": "Services that are off on purpose"
                 },
                 "data_description": {
                     "admin_only": "When off, everyone can open the TrueNAS panel and use its controls. NAS reboot and shutdown stay admin only.",
                     "datasets": "Leave empty to monitor all of them. Others are disabled, not deleted.",
-                    "dataset_children": "Also monitor everything inside the datasets you pick, including new ones."
+                    "dataset_children": "Also monitor everything inside the datasets you pick, including new ones.",
+                    "ignored_services": "These are never reported as a problem when stopped."
                 }
             }
         }

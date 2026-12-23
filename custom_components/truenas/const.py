@@ -38,6 +38,8 @@ CONF_ADMIN_ONLY = "admin_only"
 # Options: datasets to monitor (none picked means all) and their children
 CONF_DATASETS = "datasets"
 CONF_DATASET_CHILDREN = "dataset_children"
+# Option: services that are off on purpose and never flagged
+CONF_IGNORED_SERVICES = "ignored_services"
 
 TO_REDACT = {
     "webhook_id",

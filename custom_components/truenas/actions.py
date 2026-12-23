@@ -17,6 +17,8 @@ ACTIONS = {
     # 25.10 has no app.restart; redeploy recreates the containers
     ("app", "restart"): ("app.redeploy", lambda i: [i["id"]]),
     ("app", "update"): ("app.upgrade", lambda i: [i["id"]]),
+    # Custom apps have no catalog upgrade, only newer images
+    ("app", "pull"): ("app.pull_images", lambda i: [i["id"], {"redeploy": True}]),
     ("vm", "start"): ("vm.start", lambda i: [i["id"]]),
     ("vm", "stop"): ("vm.stop", lambda i: [i["id"], {"force_after_timeout": True}]),
     ("vm", "restart"): ("vm.restart", lambda i: [i["id"]]),

@@ -16,7 +16,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .actions import run_action
 from .cleanup import PLATFORM_TYPES
-from .const import DOMAIN, SIGNAL_UPDATED
+from .const import CONF_IGNORED_SERVICES, DOMAIN, SIGNAL_UPDATED
 from .datasets import is_monitored
 from .entity import build_unique_id
 from .hooks import async_webhook_url
@@ -101,6 +101,10 @@ def build_instance(
                 continue
             item = _json_safe(values)
             item["uid"] = str(uid)
+            if path == "service":
+                item["ignored"] = values["service"] in (
+                    coordinator.config_entry.options.get(CONF_IGNORED_SERVICES, [])
+                )
             item.pop("serial", None)
             for field, (domain, key) in ITEM_ENTITIES.get(path, {}).items():
                 item[field] = entity_id(domain, key, values)
