@@ -12,7 +12,7 @@ integration's **Configure** button) with five tabs:
 | Overview | Problems, updates, counts and TrueNAS alerts |
 | Storage | Pools with a breakdown and history, datasets, disk health, shares |
 | Apps | Start, stop, update and roll back (catalog apps only; the app version, not its data) |
-| Tasks | Cron, cloud sync, rsync, replication and snapshot tasks, failures first |
+| Tasks | Cron, cloud sync, rsync, replication and snapshot tasks, with a dot on failures |
 | System | Host status and graphs, power, services, VMs |
 
 Tap an app's name for its containers, ports, storage and update notes. Uptime is counted

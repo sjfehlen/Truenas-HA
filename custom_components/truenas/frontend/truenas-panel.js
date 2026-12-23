@@ -14,7 +14,18 @@ const TABS = [
 const SUBS = {
   storage: [["pools", "Pools"], ["datasets", "Datasets"], ["disks", "Disks"], ["shares", "Shares"]],
   system: [["host", "Host"], ["services", "Services"], ["vms", "VMs"]],
+  tasks: [["cron", "Cron"], ["cloud", "Cloud"], ["rsync", "Rsync"], ["replication", "Replication"], ["snapshots", "Snapshots"]],
 };
+
+// What each page of the Tasks tab lists
+const TASKS = {
+  cron: { kind: "cronjob", type: "Cron job", title: (t) => t.name },
+  cloud: { kind: "cloudsync", type: "Cloud sync", title: (t) => t.description, abort: true },
+  rsync: { kind: "rsynctask", type: "Rsync", title: (t) => t.name, abort: true },
+  replication: { kind: "replication", type: "Replication", title: (t) => t.name },
+  snapshots: { kind: "snapshottask", type: "Snapshot task", title: (t) => t.dataset },
+};
+const failed = (t) => ["FAILED", "ERROR"].includes(t.state);
 
 // From this width, lists are tables instead of cards
 const WIDE = "(min-width: 1000px)";
@@ -164,10 +175,8 @@ td .actions { margin-top:0; flex-wrap:nowrap; justify-content:flex-end; }
 td button.act { min-height:34px; padding:4px 12px; white-space:nowrap; }
 tr.update td:first-child { box-shadow:inset 3px 0 var(--warning-color, #b26a00); }
 td .meter { width:140px; margin:0 0 4px; }
-/* Same columns in every task group */
-.tasks table { table-layout:fixed; }
-.tasks th:nth-child(1) { width:36%; } .tasks th:nth-child(2) { width:18%; }
-.tasks th:nth-child(3), .tasks th:nth-child(4) { width:17%; } .tasks th:nth-child(5) { width:12%; }
+.dot { display:inline-block; width:7px; height:7px; border-radius:50%; margin-left:4px; vertical-align:super;
+  background:var(--error-color, #db4437); box-shadow:0 0 0 1px #fff; }
 .applink { display:flex; align-items:center; gap:12px; background:none; border:0; padding:0; color:inherit; font:inherit;
   text-align:left; cursor:pointer; min-width:0; min-height:40px; }
 .applink:hover .name { text-decoration:underline; }
@@ -191,6 +200,7 @@ td .meter { width:140px; margin:0 0 4px; }
   main { padding-bottom:calc(88px + env(safe-area-inset-bottom)); }
   .subnav .seg { display:flex; width:100%; }
   .subnav .seg button { flex:1; min-width:0; }
+  .subnav .seg.many button { flex:auto; font-size:13px; padding:0 3px; }
   .toast { bottom:calc(72px + env(safe-area-inset-bottom)) !important; }
 }
 .toast { position:fixed; left:12px; right:12px; bottom:calc(12px + env(safe-area-inset-bottom)); margin:auto;
@@ -290,12 +300,12 @@ class TrueNASPanel extends HTMLElement {
   _restore() {
     const saved = (key) => localStorage.getItem(`truenas.${key}`);
     const tab = saved("tab");
+    // Earlier versions saved tabs that are now pages inside one
+    if (tab) this._go(tab, false);
     for (const [main, subs] of Object.entries(SUBS)) {
       const sub = saved(`sub.${main}`);
       if (subs.some(([id]) => id === sub)) this._sub[main] = sub;
     }
-    // Earlier versions saved tabs that are now pages inside one
-    if (tab) this._go(tab, false);
   }
 
   // A tab, or a page inside one
@@ -303,6 +313,7 @@ class TrueNASPanel extends HTMLElement {
     const parent = Object.keys(SUBS).find((main) => SUBS[main].some(([id]) => id === target));
     if (target === "storage") this._sub.storage = "pools";
     else if (target === "system") this._sub.system = "host";
+    else if (target === "tasks") this._sub.tasks = ""; // picked when drawn: a failure first
     else if (parent) this._sub[parent] = target;
     const tab = parent || target;
     if (tab !== "settings" && !TABS.some(([id]) => id === tab)) return;
@@ -394,14 +405,25 @@ class TrueNASPanel extends HTMLElement {
     // Keep the search box focused across live refreshes
     const focused = this.shadowRoot.activeElement?.id === "search";
     const scroll = this.scrollTop;
-    const subs = SUBS[this._tab];
-    const page = subs ? this._sub[this._tab] : this._tab;
-    const switcher = subs
-      ? `<div class="subnav"><div class="seg" role="group">${subs
-          .map(([id, label]) => `<button data-tab="${id}" aria-pressed="${id === page}">${label}</button>`)
+    let subs = SUBS[this._tab];
+    let page = subs ? this._sub[this._tab] : this._tab;
+    const items = (id) => inst[TASKS[id].kind] || [];
+    const broken = (id) => this._tab === "tasks" && items(id).some(failed);
+    if (this._tab === "tasks") {
+      subs = subs.filter(([id]) => items(id).length);
+      if (!subs.some(([id]) => id === page)) {
+        page = (subs.find(([id]) => broken(id)) || subs[0])?.[0] || "cron";
+        this._sub.tasks = page;
+      }
+    }
+    const switcher = subs?.length
+      ? `<div class="subnav"><div class="seg ${subs.length > 4 ? "many" : ""}" role="group">${subs
+          .map(([id, label]) => `<button data-tab="${id}" aria-pressed="${id === page}"
+            ${broken(id) ? `aria-label="${label}, has a failure"` : ""}>${label}${broken(id) ? '<span class="dot"></span>' : ""}</button>`)
           .join("")}</div></div>`
       : "";
-    this._main.innerHTML = this._banners(inst) + switcher + this[`_${page}`](inst);
+    const body = this._tab === "tasks" ? this._taskPage(inst, page) : this[`_${page}`](inst);
+    this._main.innerHTML = this._banners(inst) + switcher + body;
     this._filter();
     if (focused) {
       const input = this._main.querySelector("#search");
@@ -508,8 +530,8 @@ class TrueNASPanel extends HTMLElement {
     inst.disk.filter((d) => d.health?.reasons?.length).forEach((d) =>
       add("disks", `Disk ${d.name}: ${d.health.reasons.join(", ")}`, d.health.level === "bad" ? "bad" : "warn"));
     inst.app.filter((a) => a.state === "CRASHED").forEach((a) => add("apps", `App ${a.name} crashed`));
-    this._allTasks(inst).filter((t) => ["FAILED", "ERROR"].includes(t.state)).forEach((t) =>
-      add("tasks", `${t.type} "${t.title}" failed`));
+    this._allTasks(inst).filter(failed).forEach((t) =>
+      add(t.page, `${t.type} "${t.title}" failed`));
     inst.vm.filter((v) => v.autostart && !v.running).forEach((v) =>
       add("vms", `VM ${v.name} should be running`, "warn"));
     inst.service.filter((v) => v.enable && !v.running && !v.ignored).forEach((v) =>
@@ -518,14 +540,8 @@ class TrueNASPanel extends HTMLElement {
   }
 
   _allTasks(inst) {
-    const of = (type, items, title) => items.map((t) => ({ type, title: title(t), state: t.state }));
-    return [
-      ...of("Cloud sync", inst.cloudsync, (t) => t.description),
-      ...of("Cron job", inst.cronjob || [], (t) => t.name),
-      ...of("Rsync", inst.rsynctask, (t) => t.name),
-      ...of("Replication", inst.replication, (t) => t.name),
-      ...of("Snapshot task", inst.snapshottask, (t) => t.dataset),
-    ];
+    return Object.entries(TASKS).flatMap(([page, { kind, type, title }]) =>
+      (inst[kind] || []).map((t) => ({ page, type, title: title(t), state: t.state })));
   }
 
   _hasUpdate(app) {
@@ -1086,52 +1102,43 @@ class TrueNASPanel extends HTMLElement {
       })}`;
   }
 
-  _tasks(inst) {
-    const failed = (t) => ["FAILED", "ERROR"].includes(t.state);
-    const last = (t) => (t.time_finished ? when(t.time_finished) : "never");
-    const groups = [
-      { title: "Cron jobs", kind: "cronjob", items: inst.cronjob || [], label: (t) => t.name, schedule: (t) => t.schedule,
-        last: (t) => (t.time_finished ? when(t.time_finished) : "not since TrueNAS restarted") },
-      { title: "Cloud sync", kind: "cloudsync", items: inst.cloudsync, label: (t) => t.description, last, abort: true },
-      { title: "Rsync", kind: "rsynctask", items: inst.rsynctask, label: (t) => t.name, last, abort: true },
-      { title: "Replication", kind: "replication", items: inst.replication, label: (t) => t.name, last },
-      { title: "Snapshot tasks", kind: "snapshottask", items: inst.snapshottask, label: (t) => t.dataset, last: (t) => when(t.datetime) },
-    ].filter((g) => g.items.length);
-    // Groups and tasks with a failure come first
-    groups.sort((a, b) => b.items.some(failed) - a.items.some(failed));
+  _taskPage(inst, page) {
+    const { kind, title: label, abort } = TASKS[page];
+    const items = inst[kind] || [];
+    if (!items.length) return `<div class="empty">No tasks.</div>`;
 
-    return groups
-      .map(({ title, kind, items, label, schedule, last: finished, abort }) => {
-        const state = (t) => (t.state && t.state !== "unknown" ? t.state : "Not run");
-        const running = (t) => ["RUNNING", "WAITING"].includes(state(t));
-        const pill = (t) => this._pill(state(t), ["SUCCESS", "FINISHED"].includes(state(t)) ? "good"
-          : failed(t) ? "bad" : running(t) ? "warn" : "idle");
-        const progress = (t) => (running(t) && t.job_percent
-          ? this._meter(t.job_percent).replace(/ class="(bad|warn)"/, "")
-          : "");
-        const buttons = (t) => (running(t) && abort
-          ? this._button("Abort", kind, "abort", t.uid, { danger: true })
-          : this._button("Run now", kind, "run", t.uid, { disabled: running(t) || (kind === "cronjob" && !t.enabled) }));
-        const off = (t) => (t.enabled ? "" : this._pill("Schedule disabled", "idle"));
-        const columns = [
-          ["Task", (t) => `<span class="name">${esc(label(t))}</span> ${off(t)}`],
-          ["State", (t) => pill(t) + progress(t)],
-          ["Schedule", (t) => (schedule ? esc(schedule(t)) : "—")],
-          ["Last run", (t) => esc(finished(t))],
-          ["", (t) => this._actions(buttons(t))],
-        ];
-        const sorted = [...items].sort((a, b) => failed(b) - failed(a));
-        return `<h2>${title}</h2>${this._list(sorted, {
-          columns,
-          card: (t) => `<div class="card">
-            <div class="row"><div class="grow name">${esc(label(t))}</div>${pill(t)}</div>
-            <div class="label">${schedule ? `${esc(schedule(t))} · ` : ""}Last run: ${esc(finished(t))}</div>
-            ${progress(t)}
-            ${this._actions(`${buttons(t)}${off(t)}`)}</div>`,
-        })}`;
-      })
-      .map((group) => `<section class="tasks">${group}</section>`)
-      .join("") || `<div class="empty">No tasks.</div>`;
+    const cron = page === "cron";
+    const finished = (t) => {
+      if (page === "snapshots") return when(t.datetime);
+      if (t.time_finished) return when(t.time_finished);
+      return cron ? "not since TrueNAS restarted" : "never";
+    };
+    const state = (t) => (t.state && t.state !== "unknown" ? t.state : "Not run");
+    const running = (t) => ["RUNNING", "WAITING"].includes(state(t));
+    const pill = (t) => this._pill(state(t), ["SUCCESS", "FINISHED"].includes(state(t)) ? "good"
+      : failed(t) ? "bad" : running(t) ? "warn" : "idle");
+    const progress = (t) => (running(t) && t.job_percent
+      ? this._meter(t.job_percent).replace(/ class="(bad|warn)"/, "")
+      : "");
+    const buttons = (t) => (running(t) && abort
+      ? this._button("Abort", kind, "abort", t.uid, { danger: true })
+      : this._button("Run now", kind, "run", t.uid, { disabled: running(t) || (cron && !t.enabled) }));
+    const off = (t) => (t.enabled ? "" : this._pill("Schedule disabled", "idle"));
+
+    return this._list([...items].sort((a, b) => failed(b) - failed(a)), {
+      columns: [
+        ["Task", (t) => `<span class="name">${esc(label(t))}</span> ${off(t)}`],
+        ["State", (t) => pill(t) + progress(t)],
+        ...(cron ? [["Schedule", (t) => esc(t.schedule)]] : []),
+        ["Last run", (t) => esc(finished(t))],
+        ["", (t) => this._actions(buttons(t))],
+      ],
+      card: (t) => `<div class="card">
+        <div class="row"><div class="grow name">${esc(label(t))}</div>${pill(t)}</div>
+        <div class="label">${cron ? `${esc(t.schedule)} · ` : ""}Last run: ${esc(finished(t))}</div>
+        ${progress(t)}
+        ${this._actions(`${buttons(t)}${off(t)}`)}</div>`,
+    });
   }
 
   _vms(inst) {
