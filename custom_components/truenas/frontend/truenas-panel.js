@@ -119,6 +119,9 @@ button.problem.bad { border-left-color:var(--error-color); }
 .sankey text.size { font-size:11px; fill:var(--secondary-text-color); }
 .sankey [data-focus]:not(button) { cursor:pointer; }
 .banner.info { border-left-color:var(--primary-color); }
+.folder { grid-column:1 / -1; min-width:0; }
+.folder > .card, .folder > .grid { margin-top:8px; }
+.folder .card { box-shadow:none; border:1px solid var(--divider-color); }
 details summary { cursor:pointer; min-height:32px; font-weight:500; line-height:32px; }
 .item { border-top:1px solid var(--divider-color); padding:8px 0; }
 .label a { color:var(--primary-color); }
@@ -259,7 +262,8 @@ class TrueNASPanel extends HTMLElement {
     this._main.addEventListener("error", (ev) => ev.target.tagName === "IMG" && ev.target.remove(), true);
     this._main.addEventListener("toggle", (ev) => {
       const group = ev.target.dataset?.group;
-      if (group) this._open[ev.target.open ? "add" : "delete"](group);
+      // Groups opened by the search box are not remembered
+      if (group && !this._search.trim()) this._open[ev.target.open ? "add" : "delete"](group);
     }, true);
     this._main.addEventListener("input", (ev) => {
       if (ev.target.id !== "search") return;
@@ -597,8 +601,59 @@ class TrueNASPanel extends HTMLElement {
     </div>`;
   }
 
+  _datasetCard(d, label) {
+    return `<div class="card" data-match="${esc(d.name.toLowerCase())}">
+          <div class="name">${esc(label)}</div>
+          <div class="label">${bytes(d.used)} used · ${bytes(d.available)} available</div>
+          <div class="actions">
+            <button class="act" data-graph="${esc(d.used_entity)}" data-title="${esc(d.name)} used"
+              ${d.used_entity ? "" : "disabled"}>Graph</button>
+            ${this._button("Snapshot", "dataset", "snapshot", d.uid)}
+          </div></div>`;
+  }
+
+  // Datasets nested under their parents, by path. A parent that isn't monitored
+  // still groups its children.
+  _datasetTree(inst) {
+    const root = { children: new Map() };
+    const pools = new Set(inst.dataset.map((d) => d.pool));
+    inst.dataset.forEach((d) => {
+      const parts = d.id.split("/");
+      // With one pool its name is noise, unless the dataset is the pool itself
+      const path = pools.size === 1 && parts.length > 1 ? parts.slice(1) : parts;
+      let node = root;
+      path.forEach((part, i) => {
+        if (!node.children.has(part)) {
+          const id = parts.slice(0, parts.length - path.length + i + 1).join("/");
+          node.children.set(part, { id, name: part, dataset: null, children: new Map() });
+        }
+        node = node.children.get(part);
+      });
+      node.dataset = d;
+    });
+    return this._datasetLevel(root);
+  }
+
+  _datasetLevel(node) {
+    const items = [...node.children.values()].sort(
+      (a, b) => Boolean(b.children.size) - Boolean(a.children.size) || a.name.localeCompare(b.name)
+    );
+    const count = (n) => [...n.children.values()].reduce((sum, c) => sum + (c.dataset ? 1 : 0) + count(c), 0);
+    return `<div class="grid">${items
+      .map((n) => {
+        if (!n.children.size) return this._datasetCard(n.dataset, n.name);
+        const key = `ds:${n.id}`;
+        const total = count(n);
+        return `<details class="card folder" data-group="${esc(key)}" ${this._open.has(key) ? "open" : ""}>
+          <summary>${esc(n.name)} <span class="label">${n.dataset ? `${bytes(n.dataset.used)} used · ` : ""}${total} inside</span></summary>
+          ${n.dataset ? this._datasetCard(n.dataset, `${n.name} (all of it)`) : ""}
+          ${this._datasetLevel(n)}
+        </details>`;
+      })
+      .join("")}</div>`;
+  }
+
   _storage(inst) {
-    const datasets = [...inst.dataset].sort((a, b) => a.name.localeCompare(b.name));
     return `
       <h2>Pools</h2>
       <div class="grid">${inst.pool.map((p) => this._poolCard(p, true)).join("")}</div>
@@ -625,16 +680,7 @@ class TrueNASPanel extends HTMLElement {
             <a href="/config/integrations/integration/truenas" data-nav="/config/integrations/integration/truenas">TrueNAS integration</a>.</p>`
         : ""}
       <div class="toolbar"><input id="search" type="search" placeholder="Filter datasets" value="${esc(this._search)}"></div>
-      <div class="grid">${datasets
-        .map((d) => `<div class="card" data-match="${esc(d.name.toLowerCase())}">
-          <div class="name">${esc(d.name)}</div>
-          <div class="label">${bytes(d.used)} used · ${bytes(d.available)} available</div>
-          <div class="actions">
-            <button class="act" data-graph="${esc(d.used_entity)}" data-title="${esc(d.name)} used"
-              ${d.used_entity ? "" : "disabled"}>Graph</button>
-            ${this._button("Snapshot", "dataset", "snapshot", d.uid)}
-          </div></div>`)
-        .join("")}</div>`;
+      ${this._datasetTree(inst)}`;
   }
 
   _apps(inst) {
@@ -726,6 +772,11 @@ class TrueNASPanel extends HTMLElement {
     const q = this._search.trim().toLowerCase();
     this._main.querySelectorAll("[data-match]").forEach((el) => {
       el.hidden = q !== "" && !el.dataset.match.includes(q);
+    });
+    this._main.querySelectorAll("details.folder").forEach((el) => {
+      const match = Boolean(el.querySelector("[data-match]:not([hidden])"));
+      el.hidden = !match;
+      el.open = q ? match : this._open.has(el.dataset.group);
     });
   }
 
