@@ -30,6 +30,9 @@ DEFAULT_USERNAME = "admin"
 DEFAULT_DEVICE_NAME = "TrueNAS"
 DEFAULT_SSL_VERIFY = False
 
+# Option: only admins can open the panel
+CONF_ADMIN_ONLY = "admin_only"
+
 TO_REDACT = {
     "webhook_id",
     "username",

@@ -7,10 +7,10 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.components import websocket_api
+from homeassistant.components import frontend, websocket_api
 from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
@@ -49,7 +49,17 @@ def _json_safe(value: Any) -> Any:
     return value
 
 
-def build_instance(hass: HomeAssistant, coordinator) -> dict[str, Any]:
+@callback
+def _check_access(hass: HomeAssistant, connection) -> None:
+    """Follow the panel's admin-only setting."""
+    panel = hass.data.get(frontend.DATA_PANELS, {}).get(DOMAIN)
+    if not connection.user.is_admin and (panel is None or panel.require_admin):
+        raise Unauthorized
+
+
+def build_instance(
+    hass: HomeAssistant, coordinator, is_admin: bool = False
+) -> dict[str, Any]:
     """Everything the panel shows for one TrueNAS."""
     inst = coordinator.config_entry.data[CONF_NAME]
     registry = er.async_get(hass)
@@ -72,7 +82,10 @@ def build_instance(hass: HomeAssistant, coordinator) -> dict[str, Any]:
             name: entity_id("sensor", key) for name, key in SYSTEM_ENTITIES.items()
         },
         "orphans": len(coordinator.orphans.confirmed),
-        "webhook_url": async_webhook_url(hass, coordinator.config_entry),
+        # The webhook address is a secret
+        "webhook_url": async_webhook_url(hass, coordinator.config_entry)
+        if is_admin
+        else "",
     }
     payload["system"].pop("system_serial", None)
 
@@ -92,20 +105,26 @@ def build_instance(hass: HomeAssistant, coordinator) -> dict[str, Any]:
     return payload
 
 
-@websocket_api.require_admin
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/subscribe"})
 @callback
 def ws_subscribe(hass, connection, msg) -> None:
     """Send a snapshot now and after every refresh."""
+    _check_access(hass, connection)
 
     @callback
     def forward() -> None:
+        # Stop sending if the setting was tightened while the panel was open
+        try:
+            _check_access(hass, connection)
+        except Unauthorized:
+            return
+
         connection.send_message(
             websocket_api.event_message(
                 msg["id"],
                 {
                     "instances": [
-                        build_instance(hass, coordinator)
+                        build_instance(hass, coordinator, connection.user.is_admin)
                         for coordinator in hass.data.get(DOMAIN, {}).values()
                     ]
                 },
@@ -119,7 +138,6 @@ def ws_subscribe(hass, connection, msg) -> None:
     forward()
 
 
-@websocket_api.require_admin
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/action",
@@ -132,6 +150,11 @@ def ws_subscribe(hass, connection, msg) -> None:
 @websocket_api.async_response
 async def ws_action(hass, connection, msg) -> None:
     """Run an action, then refresh."""
+    _check_access(hass, connection)
+    # Powering off the NAS stays with admins whatever the setting
+    if msg["kind"] == "system" and not connection.user.is_admin:
+        raise Unauthorized
+
     coordinator = hass.data.get(DOMAIN, {}).get(msg["entry_id"])
     if coordinator is None:
         connection.send_error(msg["id"], "not_found", "TrueNAS is not loaded")

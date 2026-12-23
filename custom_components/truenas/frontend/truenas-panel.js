@@ -82,6 +82,9 @@ h2 { font-size:16px; font-weight:500; margin:20px 4px 8px; }
 .big { font-size:24px; margin-top:4px; overflow-wrap:anywhere; }
 .row { display:flex; align-items:center; gap:10px; }
 .row .grow { flex:1; min-width:0; }
+ .logo { position:relative; flex:none; width:40px; height:40px; border-radius:8px; overflow:hidden; display:flex;
+  align-items:center; justify-content:center; background:var(--divider-color); font-size:18px; }
+.logo img { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; background:var(--card-background-color); }
 .name { font-weight:500; overflow-wrap:anywhere; }
 .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; align-items:center; }
 button.act { font:inherit; cursor:pointer; min-height:40px; padding:6px 14px; border-radius:20px;
@@ -229,6 +232,8 @@ class TrueNASPanel extends HTMLElement {
       this._selected = ev.target.value;
       this._render();
     });
+    // error events don't bubble, so listen while capturing
+    this._main.addEventListener("error", (ev) => ev.target.tagName === "IMG" && ev.target.remove(), true);
     this._main.addEventListener("input", (ev) => {
       if (ev.target.id !== "search") return;
       this._search = ev.target.value;
@@ -282,7 +287,7 @@ class TrueNASPanel extends HTMLElement {
   _banners(inst) {
     const out = [];
     if (!inst.connected) out.push(`<div class="card banner bad">Not connected to TrueNAS. Showing the last data.</div>`);
-    if (inst.orphans) {
+    if (inst.orphans && this._hass.user?.is_admin) {
       out.push(`<div class="card banner">${inst.orphans} entities no longer exist on TrueNAS.
         <a href="/config/repairs" data-nav="/config/repairs">Review and remove them in Repairs</a></div>`);
     }
@@ -297,6 +302,14 @@ class TrueNASPanel extends HTMLElement {
 
   _pill(text, tone) {
     return `<span class="pill ${tone}">${esc(text)}</span>`;
+  }
+
+  // The initial shows when an app has no logo or it fails to load
+  _logo(app) {
+    const img = /^https:\/\//.test(app.icon)
+      ? `<img src="${esc(app.icon)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
+      : "";
+    return `<div class="logo" aria-hidden="true">${esc(app.name.charAt(0).toUpperCase())}${img}</div>`;
   }
 
   _meter(percent) {
@@ -367,6 +380,11 @@ class TrueNASPanel extends HTMLElement {
           .map((i) => this._chart(`Network ${i.name}`, [{ id: i.rx_entity, label: "Received" }, { id: i.tx_entity, label: "Sent" }]))
           .join("")}
       </div>
+${this._hass.user?.is_admin ? this._adminCards(inst) : ""}`;
+  }
+
+  _adminCards(inst) {
+    return `
       <h2>Alert webhook</h2>
       <div class="card">
         <div class="label">In TrueNAS, add an alert service of type Slack (System, Alert Settings) with this URL, and
@@ -440,7 +458,7 @@ class TrueNASPanel extends HTMLElement {
           const tone = running ? "good" : a.state === "CRASHED" ? "bad" : a.state === "STOPPED" ? "idle" : "warn";
           const portal = /^https?:\/\//.test(a.portal) ? a.portal : "";
           return `<div class="card" data-match="${esc(a.name.toLowerCase())}">
-            <div class="row"><div class="grow"><div class="name">${esc(a.name)}</div>
+            <div class="row">${this._logo(a)}<div class="grow"><div class="name">${esc(a.name)}</div>
               <div class="label">${esc(a.human_version)}</div></div>${this._pill(a.state, tone)}</div>
             <div class="actions">
               ${running || a.state === "CRASHED" || a.state === "DEPLOYING"

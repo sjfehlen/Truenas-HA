@@ -11,6 +11,7 @@ import voluptuous as vol
 from homeassistant.config_entries import (
     ConfigFlow,
     ConfigFlowResult,
+    OptionsFlowWithReload,
 )
 from homeassistant.const import (
     CONF_API_KEY,
@@ -22,6 +23,7 @@ from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 
 from .const import (
+    CONF_ADMIN_ONLY,
     DEFAULT_DEVICE_NAME,
     DEFAULT_HOST,
     DEFAULT_SSL_VERIFY,
@@ -89,6 +91,12 @@ class TrueNASConfigFlow(ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         """Initialize the config flow."""
         self.truenas_config: dict[str, Any] = {}
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry) -> TrueNASOptionsFlow:
+        """Return the options flow."""
+        return TrueNASOptionsFlow()
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -170,4 +178,25 @@ class TrueNASConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="reconfigure",
             data_schema=_reconfigure_schema(reconfigure_entry.data),
             errors=errors,
+        )
+
+
+class TrueNASOptionsFlow(OptionsFlowWithReload):
+    """Panel settings."""
+
+    async def async_step_init(self, user_input=None) -> ConfigFlowResult:
+        """Show and save the settings."""
+        if user_input is not None:
+            return self.async_create_entry(data=user_input)
+
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_ADMIN_ONLY,
+                        default=self.config_entry.options.get(CONF_ADMIN_ONLY, True),
+                    ): bool
+                }
+            ),
         )

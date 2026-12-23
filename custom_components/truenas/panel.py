@@ -25,10 +25,12 @@ async def async_register_static(hass: HomeAssistant) -> None:
     )
 
 
-async def async_register_panel(hass: HomeAssistant) -> None:
-    """Add the sidebar entry."""
-    if DOMAIN in hass.data.get(frontend.DATA_PANELS, {}):
-        return
+async def async_register_panel(hass: HomeAssistant, admin_only: bool) -> None:
+    """Add the sidebar entry, replacing it if the admin setting changed."""
+    if panel := hass.data.get(frontend.DATA_PANELS, {}).get(DOMAIN):
+        if panel.require_admin == admin_only:
+            return
+        async_remove_panel(hass)
 
     # Version in the module URL so browsers fetch the new panel after an update
     version = (await async_get_integration(hass, DOMAIN)).version
@@ -39,7 +41,7 @@ async def async_register_panel(hass: HomeAssistant) -> None:
         sidebar_title="TrueNAS",
         sidebar_icon="mdi:nas",
         module_url=f"{STATIC_URL}/truenas-panel.js?v={version}",
-        require_admin=True,
+        require_admin=admin_only,
     )
 
 

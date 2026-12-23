@@ -4,8 +4,9 @@ This is an updated version of the TrueNAS integration for Home Assistant, compat
 
 ## Sidebar panel
 
-Admins get a **TrueNAS** entry in the sidebar: host status and alerts, pool, disk and
-dataset storage with graphs, apps, tasks, services and VMs. Nothing to configure.
+The sidebar gets a **TrueNAS** entry (admins only unless you turn that off under the
+integration's **Configure** button): host status and alerts, pool, disk and
+dataset storage with graphs, apps, tasks, services and VMs.
 
 ### Alert webhook
 

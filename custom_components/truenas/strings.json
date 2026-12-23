@@ -52,5 +52,18 @@
                 }
             }
         }
+    },
+    "options": {
+        "step": {
+            "init": {
+                "title": "Sidebar panel",
+                "data": {
+                    "admin_only": "Admins only"
+                },
+                "data_description": {
+                    "admin_only": "When off, everyone can open the TrueNAS panel and use its controls. NAS reboot and shutdown stay admin only."
+                }
+            }
+        }
     }
 }

@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-23
+
+### Added
+- App logos on the panel's Apps tab, with the app's initial when there is none.
+- An **Admins only** setting (integration Configure button), on by default. When off,
+  everyone can use the panel; NAS reboot, shutdown and the webhook URL stay admin only.
+
 ## [2.1.0] - 2026-12-23
 
 ### Added

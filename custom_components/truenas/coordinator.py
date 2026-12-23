@@ -1060,6 +1060,7 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
                     "default": "unknown",
                 },
                 {"name": "state", "default": "unknown"},
+                {"name": "icon", "source": "metadata/icon", "default": ""},
             ],
             ensure_vals=[
                 {"name": "running", "type": "bool", "default": False},

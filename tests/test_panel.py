@@ -75,6 +75,7 @@ async def test_feed_and_actions(hass, nas, hass_ws_client):
     assert (await client.receive_json())["success"]
     inst = (await client.receive_json())["event"]["instances"][0]
     assert inst["app"][0]["name"] == "mealie"
+    assert inst["app"][0]["icon"] == "https://example.test/mealie.png"
     assert inst["dataset"][0]["used_entity"] == "sensor.truenas_datasets_tank_a"
     assert inst["pool"][0]["free_entity"]
     assert inst["entities"]["cpu"] == "sensor.truenas_system_cpu_usage"
@@ -133,3 +134,28 @@ async def test_unload(hass, nas):
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
+
+
+async def test_admin_only_setting(hass, nas, hass_ws_client, hass_read_only_access_token):
+    entry, _ = await setup(hass)
+    panel = lambda: hass.data["frontend_panels"][DOMAIN]
+    assert panel().require_admin
+
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    await hass.config_entries.options.async_configure(flow["flow_id"], {"admin_only": False})
+    await hass.async_block_till_done()
+    assert not panel().require_admin
+
+    client = await hass_ws_client(hass, hass_read_only_access_token)
+    await client.send_json({"id": 1, "type": "truenas/subscribe"})
+    assert (await client.receive_json())["success"]
+    assert (await client.receive_json())["event"]["instances"][0]["webhook_url"] == ""
+
+    base = {"type": "truenas/action", "entry_id": entry.entry_id}
+    await client.send_json({"id": 2, **base, "kind": "app", "action": "stop", "uid": "mealie"})
+    assert (await client.receive_json())["success"]
+    await client.send_json({"id": 3, **base, "kind": "system", "action": "reboot"})
+    while (reply := await client.receive_json())["type"] != "result":
+        pass
+    assert reply["error"]["code"] == "unauthorized"
+    assert not any(method == "system.reboot" for method, _ in nas.calls)
