@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.12.0] - 2026-12-23
+## [2.10.0] - 2026-12-23
 
 ### Added
 - Settings are edited in the panel (admins only), including new ones: pool fill and disk
@@ -16,27 +16,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Live CPU, memory and network use of apps.
 - A dataset's snapshots can be listed and, by admins, deleted.
 - UPS charge, runtime, load and power state under System.
+- Tap an app's name or icon for its containers, ports, storage, network, links, TrueNAS
+  notes (admins only) and what its pending update brings.
+- App uptime. TrueNAS doesn't report it, so the integration tracks it from when it first
+  sees an app running, and says "at least" when the real start is unknown.
 
 ### Changed
 - A pool over its warning level now counts in the problems sensor and notifications.
-
-## [2.11.0] - 2026-12-23
-
-### Changed
 - Tasks has Cron, Cloud, Rsync, Replication and Snapshots pages. A red dot marks a page
   with a failed task, and the tab opens there.
 - The notice about entities that no longer exist shows only on Overview and settings.
 
 ### Fixed
 - Reopening the panel keeps the page you were on inside Storage and System.
-
-## [2.10.0] - 2026-12-23
-
-### Added
-- Tap an app's name or icon for its containers, ports, storage, network, links, TrueNAS
-  notes (admins only) and what its pending update brings.
-- App uptime. TrueNAS doesn't report it, so the integration tracks it from when it first
-  sees an app running, and says "at least" when the real start is unknown.
 
 ## [2.9.0] - 2026-12-23
 
