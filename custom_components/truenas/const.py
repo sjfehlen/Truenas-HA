@@ -35,6 +35,9 @@ DEFAULT_SSL_VERIFY = False
 
 # Option: only admins can open the panel
 CONF_ADMIN_ONLY = "admin_only"
+# Options: datasets to monitor (none picked means all) and their children
+CONF_DATASETS = "datasets"
+CONF_DATASET_CHILDREN = "dataset_children"
 
 TO_REDACT = {
     "webhook_id",

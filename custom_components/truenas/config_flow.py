@@ -21,9 +21,16 @@ from homeassistant.const import (
 )
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
+from homeassistant.helpers.selector import (
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+)
 
 from .const import (
     CONF_ADMIN_ONLY,
+    CONF_DATASET_CHILDREN,
+    CONF_DATASETS,
     DEFAULT_DEVICE_NAME,
     DEFAULT_HOST,
     DEFAULT_SSL_VERIFY,
@@ -182,21 +189,42 @@ class TrueNASConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class TrueNASOptionsFlow(OptionsFlowWithReload):
-    """Panel settings."""
+    """Panel and monitoring settings."""
 
     async def async_step_init(self, user_input=None) -> ConfigFlowResult:
         """Show and save the settings."""
         if user_input is not None:
             return self.async_create_entry(data=user_input)
 
+        options = self.config_entry.options
+        selected = options.get(CONF_DATASETS, [])
+        coordinator = self.hass.data.get(DOMAIN, {}).get(self.config_entry.entry_id)
+        # Keep picked datasets listed even while TrueNAS does not report them
+        datasets = set(selected)
+        if coordinator:
+            datasets.update(item["id"] for item in coordinator.ds["dataset"].values())
+
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
                 {
+                    # suggested_value, not default, so the list can be emptied
+                    vol.Optional(
+                        CONF_DATASETS, description={"suggested_value": selected}
+                    ): SelectSelector(
+                        SelectSelectorConfig(
+                            options=sorted(datasets),
+                            multiple=True,
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
                     vol.Required(
-                        CONF_ADMIN_ONLY,
-                        default=self.config_entry.options.get(CONF_ADMIN_ONLY, True),
-                    ): bool
+                        CONF_DATASET_CHILDREN,
+                        default=options.get(CONF_DATASET_CHILDREN, True),
+                    ): bool,
+                    vol.Required(
+                        CONF_ADMIN_ONLY, default=options.get(CONF_ADMIN_ONLY, True)
+                    ): bool,
                 }
             ),
         )

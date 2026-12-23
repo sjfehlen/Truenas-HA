@@ -57,6 +57,8 @@ async def async_add_entities(
     for service in services:
         platform.async_register_entity_service(service[0], service[1], service[2])
 
+    from .datasets import is_monitored
+
     async def async_update_controller() -> None:
         """Add entities that do not exist yet."""
         async with lock:
@@ -74,6 +76,11 @@ async def async_add_entities(
                     items = list(data.items())
 
                 for uid, item in items:
+                    if description.key == "dataset" and not is_monitored(
+                        config_entry.options, item["id"]
+                    ):
+                        continue
+
                     entity_id = entity_registry.async_get_entity_id(
                         platform.domain, DOMAIN, build_unique_id(inst, description, item)
                     )

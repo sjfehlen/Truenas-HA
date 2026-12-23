@@ -17,6 +17,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from .actions import run_action
 from .cleanup import PLATFORM_TYPES
 from .const import DOMAIN, SIGNAL_UPDATED
+from .datasets import is_monitored
 from .entity import build_unique_id
 from .hooks import async_webhook_url
 
@@ -94,6 +95,10 @@ def build_instance(
             continue
         items = []
         for uid, values in list(data.items()):
+            if path == "dataset" and not is_monitored(
+                coordinator.config_entry.options, values["id"]
+            ):
+                continue
             item = _json_safe(values)
             item["uid"] = str(uid)
             item.pop("serial", None)

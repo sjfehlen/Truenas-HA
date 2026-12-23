@@ -183,3 +183,41 @@ async def test_dismiss_alerts(hass, nas, hass_ws_client):
     assert [p for m, p in nas.calls if m == "alert.dismiss"] == [["a"], ["b"]]
     assert (await act(2, "alert", "c"))["success"]
     assert ("alert.dismiss", ["c"]) in nas.calls
+
+
+async def test_dataset_selection(hass, nas, hass_ws_client):
+    def dataset(name):
+        return {"id": name, "name": name, "mountpoint": f"/mnt/{name}", "used": {"parsed": 5}, "available": {"parsed": 5}}
+
+    nas.data["pool.dataset.query"] = [dataset("tank/a"), dataset("tank/a/child"), dataset("tank/b")]
+    entry, _ = await setup(hass)
+    registry = er.async_get(hass)
+    prefix = "sensor.truenas_datasets_tank_"
+
+    async def configure(user_input):
+        flow = await hass.config_entries.options.async_init(entry.entry_id)
+        await hass.config_entries.options.async_configure(flow["flow_id"], user_input)
+        await hass.async_block_till_done()
+        return hass.data[DOMAIN][entry.entry_id]
+
+    def disabled():
+        return {n for n in ("a", "a_child", "b") if registry.async_get(prefix + n).disabled}
+
+    coordinator = await configure({"datasets": ["tank/a"]})
+    assert disabled() == {"b"}
+    await refresh(hass, coordinator, ORPHAN_REFRESHES)
+    assert coordinator.orphans.confirmed == []
+    assert coordinator.ds["pool"]["g1"]["total"] == 10  # pools still see every dataset
+
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "truenas/subscribe"})
+    await client.receive_json()
+    names = [d["name"] for d in (await client.receive_json())["event"]["instances"][0]["dataset"]]
+    assert names == ["tank/a", "tank/a/child"]
+
+    await configure({"datasets": ["tank/a"], "dataset_children": False})
+    assert disabled() == {"a_child", "b"}
+
+    await configure({})
+    assert disabled() == set()
+    assert hass.states.get(prefix + "b").state != "unavailable"

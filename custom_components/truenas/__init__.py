@@ -16,6 +16,7 @@ from .const import (
     SIGNAL_UPDATED,
 )
 from .coordinator import TrueNASCoordinator
+from .datasets import async_apply_selection
 from .hooks import async_register_webhook
 from .panel import async_register_panel, async_register_static, async_remove_panel
 from .panel_api import async_register_websocket
@@ -43,6 +44,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     await coordinator.async_config_entry_first_refresh()
     coordinator.orphans = OrphanTracker(hass, coordinator)
     hass.data.setdefault(DOMAIN, {})[config_entry.entry_id] = coordinator
+    async_apply_selection(hass, coordinator)
     await hass.config_entries.async_forward_entry_setups(config_entry, PLATFORMS)
 
     @callback

@@ -56,12 +56,16 @@
     "options": {
         "step": {
             "init": {
-                "title": "Sidebar panel",
+                "title": "TrueNAS settings",
                 "data": {
-                    "admin_only": "Admins only"
+                    "admin_only": "Admins only",
+                    "datasets": "Datasets to monitor",
+                    "dataset_children": "Include child datasets"
                 },
                 "data_description": {
-                    "admin_only": "When off, everyone can open the TrueNAS panel and use its controls. NAS reboot and shutdown stay admin only."
+                    "admin_only": "When off, everyone can open the TrueNAS panel and use its controls. NAS reboot and shutdown stay admin only.",
+                    "datasets": "Leave empty to monitor all of them. Others are disabled, not deleted.",
+                    "dataset_children": "Also monitor everything inside the datasets you pick, including new ones."
                 }
             }
         }

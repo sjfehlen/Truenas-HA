@@ -105,6 +105,7 @@ button.link { background:none; border:0; padding:0; font:inherit; color:inherit;
 .banner.info { border-left-color:var(--primary-color); }
 details summary { cursor:pointer; min-height:32px; font-weight:500; line-height:32px; }
 .item { border-top:1px solid var(--divider-color); padding:8px 0; }
+.label a { color:var(--primary-color); }
 .banner a { color:var(--primary-color); }
 .toolbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:12px; }
 .toolbar input { flex:1; min-width:160px; }
@@ -469,6 +470,10 @@ ${this._hass.user?.is_admin ? this._adminCards(inst) : ""}`;
             ${d.temperature_entity ? "" : "disabled"}>Graph</button></div></div>`)
         .join("")}</div>
       <h2>Datasets</h2>
+      ${this._hass.user?.is_admin
+        ? `<p class="label">Choose which datasets are monitored with <b>Configure</b> on the
+            <a href="/config/integrations/integration/truenas" data-nav="/config/integrations/integration/truenas">TrueNAS integration</a>.</p>`
+        : ""}
       <div class="toolbar"><input id="search" type="search" placeholder="Filter datasets" value="${esc(this._search)}"></div>
       <div class="grid">${datasets
         .map((d) => `<div class="card" data-match="${esc(d.name.toLowerCase())}">
