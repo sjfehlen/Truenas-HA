@@ -15,6 +15,9 @@ integration's **Configure** button) with five tabs:
 | Tasks | Cron, cloud sync, rsync, replication and snapshot tasks, failures first |
 | System | Host status and graphs, power, services, VMs |
 
+Tap an app's name for its containers, ports, storage and update notes. Uptime is counted
+by the integration, because TrueNAS doesn't report it.
+
 Wide screens show lists as tables; phones show cards with the tabs along the bottom.
 
 Disk health works from TrueNAS alone. Adding a Scrutiny address under **Configure** is
@@ -30,6 +33,8 @@ optional and adds SMART results.
 
 ![Apps](docs/screenshots/apps.png)
 
+![App details](docs/screenshots/app-details.png)
+
 ![Datasets](docs/screenshots/datasets.png)
 
 ![Tasks](docs/screenshots/tasks.png)
@@ -37,6 +42,7 @@ optional and adds SMART results.
 <p>
   <img src="docs/screenshots/phone-overview.png" alt="Overview on a phone" width="260">
   <img src="docs/screenshots/phone-apps.png" alt="Apps on a phone" width="260">
+  <img src="docs/screenshots/phone-details.png" alt="App details on a phone" width="260">
   <img src="docs/screenshots/phone-storage.png" alt="Storage breakdown on a phone" width="260">
 </p>
 

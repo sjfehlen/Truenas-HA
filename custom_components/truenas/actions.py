@@ -75,6 +75,19 @@ def rollback_versions(coordinator, uid: str) -> list[str]:
     return result
 
 
+def upgrade_summary(coordinator, uid: str) -> dict:
+    """What the next update of an app brings. Blocking."""
+    if uid not in coordinator.ds["app"]:
+        raise HomeAssistantError("That app no longer exists on TrueNAS")
+    result = _call(coordinator.api, "app.upgrade_summary", [uid])
+    if not isinstance(result, dict):
+        raise HomeAssistantError("TrueNAS did not describe the update")
+    return {
+        "version": result.get("upgrade_human_version") or "",
+        "changelog": result.get("changelog") or "",
+    }
+
+
 def run_action(
     coordinator, kind: str, action: str, uid: str | None, version: str | None = None
 ) -> None:

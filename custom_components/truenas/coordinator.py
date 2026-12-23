@@ -18,6 +18,7 @@ from homeassistant.const import (
 )
 
 from .api import TrueNASAPI
+from .appinfo import UptimeTracker, app_details
 from .apiparser import parse_api, utc_from_timestamp
 from .const import CONF_SCRUTINY_URL, DOMAIN
 from .diskhealth import Scrutiny, judge, zfs_errors
@@ -75,6 +76,7 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
 
         url = config_entry.options.get(CONF_SCRUTINY_URL, "").strip()
         self.scrutiny = Scrutiny(hass, url) if url else None
+        self.uptime = UptimeTracker(hass, config_entry.entry_id)
         self._zfs_disks: dict[str, dict] = {}
         self._systemstats_errored = []
         self.datasets_hass_device_id = None
@@ -130,6 +132,11 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
             raise UpdateFailed("TrueNas Disconnected")
 
         await self.async_update_disk_health()
+        if "app" in self.loaded:
+            boot = self.ds["system_info"].get("uptimeEpoch")
+            await self.uptime.async_update(
+                self.ds["app"], boot if isinstance(boot, datetime) else None
+            )
         return self.ds
 
     # ---------------------------
@@ -1176,6 +1183,10 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
                 {"name": "running", "type": "bool", "default": False},
             ],
         )
+
+        for raw in source:
+            if app := self.ds["app"].get(raw.get("id")):
+                app["details"] = app_details(raw)
 
         for uid, vals in self.ds["app"].items():
             self.ds["app"][uid]["running"] = vals["state"] == "RUNNING"

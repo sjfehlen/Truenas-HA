@@ -361,3 +361,53 @@ async def test_share_toggle(hass, nas, hass_ws_client):
                             "kind": "share", "action": "disable", "uid": "SMB-1"})
     assert (await client.receive_json())["success"]
     assert ("sharing.smb.update", [1, {"enabled": False}]) in nas.calls
+
+
+async def test_app_details_and_uptime(hass, nas, hass_ws_client, hass_read_only_access_token):
+    workloads = {
+        "container_details": [{"id": "c1", "service_name": "web", "image": "mealie:1", "state": "running"}],
+        "used_ports": [{"container_port": 9000, "protocol": "tcp", "host_ports": [
+            {"host_port": 30111, "host_ip": "0.0.0.0"}, {"host_port": 30111, "host_ip": "::"}]}],
+        "volumes": [{"source": "/mnt/tank/a", "destination": "/data", "mode": "rw", "type": "bind"}],
+        "networks": [{"Name": "ix-mealie_default"}],
+    }
+    app = nas.data["app.query"][0]
+    app.update(active_workloads=workloads, notes="first login", config={"password": "hunter2"})
+    nas.data["app.upgrade_summary"] = {"upgrade_human_version": "2", "changelog": "Fixes"}
+    entry, coordinator = await setup(hass)
+    entry_id = entry.entry_id
+
+    def info():
+        return coordinator.ds["app"]["mealie"]
+
+    assert info()["details"]["ports"] == [{"host": 30111, "container": 9000, "protocol": "tcp"}]
+    assert info()["details"]["volumes"][0]["destination"] == "/data"
+    assert "hunter2" not in str(info())
+    # Already running when first seen: the real start is unknown
+    assert info()["since"] and info()["since_exact"] is False
+
+    app["state"] = "STOPPED"
+    await refresh(hass, coordinator)
+    assert info()["since"] is None
+    app["state"] = "RUNNING"
+    await refresh(hass, coordinator)
+    assert info()["since_exact"] is True
+    first = coordinator.uptime._apps["mealie"]["since"] = "2999-01-01T00:00:00+00:00"
+    await refresh(hass, coordinator)
+    assert info()["since"] == first
+    workloads["container_details"][0]["id"] = "c2"
+    await refresh(hass, coordinator)
+    assert info()["since"] != first
+
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "truenas/upgrade_summary", "entry_id": entry_id, "uid": "mealie"})
+    assert (await client.receive_json())["result"] == {"version": "2", "changelog": "Fixes"}
+
+    flow = await hass.config_entries.options.async_init(entry_id)
+    await hass.config_entries.options.async_configure(flow["flow_id"], {"admin_only": False})
+    await hass.async_block_till_done()
+    reader = await hass_ws_client(hass, hass_read_only_access_token)
+    await reader.send_json({"id": 1, "type": "truenas/subscribe"})
+    assert (await reader.receive_json())["success"]
+    seen = (await reader.receive_json())["event"]["instances"][0]["app"][0]
+    assert seen["details"]["notes"] == ""

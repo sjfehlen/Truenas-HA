@@ -14,7 +14,7 @@ from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
-from .actions import rollback_versions, run_action
+from .actions import rollback_versions, run_action, upgrade_summary
 from .cleanup import PLATFORM_TYPES
 from .const import CONF_IGNORED_SERVICES, CONF_SCRUTINY_URL, DOMAIN, SIGNAL_UPDATED
 from .datasets import is_monitored
@@ -116,6 +116,9 @@ def build_instance(
                     coordinator.config_entry.options.get(CONF_IGNORED_SERVICES, [])
                 )
             item.pop("serial", None)
+            # App notes can include first-login details
+            if path == "app" and not is_admin and "details" in item:
+                item["details"]["notes"] = ""
             for field, (domain, key) in ITEM_ENTITIES.get(path, {}).items():
                 item[field] = entity_id(domain, key, values)
             items.append(item)
@@ -224,9 +227,37 @@ async def ws_rollback_versions(hass, connection, msg) -> None:
     connection.send_result(msg["id"], {"versions": versions})
 
 
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/upgrade_summary",
+        vol.Required("entry_id"): str,
+        vol.Required("uid"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_upgrade_summary(hass, connection, msg) -> None:
+    """Describe an app's pending update."""
+    _check_access(hass, connection)
+    coordinator = hass.data.get(DOMAIN, {}).get(msg["entry_id"])
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "TrueNAS is not loaded")
+        return
+
+    try:
+        summary = await hass.async_add_executor_job(
+            upgrade_summary, coordinator, msg["uid"]
+        )
+    except HomeAssistantError as err:
+        connection.send_error(msg["id"], "action_failed", str(err))
+        return
+
+    connection.send_result(msg["id"], summary)
+
+
 @callback
 def async_register_websocket(hass: HomeAssistant) -> None:
     """Register the panel's websocket commands."""
     websocket_api.async_register_command(hass, ws_subscribe)
     websocket_api.async_register_command(hass, ws_action)
     websocket_api.async_register_command(hass, ws_rollback_versions)
+    websocket_api.async_register_command(hass, ws_upgrade_summary)

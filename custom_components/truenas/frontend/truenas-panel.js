@@ -147,6 +147,7 @@ details summary { cursor:pointer; min-height:32px; font-weight:500; line-height:
 .key { display:inline-block; width:10px; height:10px; border-radius:2px; margin:0 4px 0 8px; }
 .empty { color:var(--secondary-text-color); text-align:center; padding:24px; }
 dialog { border:0; border-radius:16px; padding:20px; width:min(560px, calc(100vw - 24px));
+  max-height:85vh; overflow-y:auto; box-sizing:border-box;
   background:var(--card-background-color); color:var(--primary-text-color); }
 dialog::backdrop { background:rgba(0,0,0,.5); }
 dialog h3 { margin:0 0 10px; font-size:18px; }
@@ -167,6 +168,15 @@ td .meter { width:140px; margin:0 0 4px; }
 .tasks table { table-layout:fixed; }
 .tasks th:nth-child(1) { width:36%; } .tasks th:nth-child(2) { width:18%; }
 .tasks th:nth-child(3), .tasks th:nth-child(4) { width:17%; } .tasks th:nth-child(5) { width:12%; }
+.applink { display:flex; align-items:center; gap:12px; background:none; border:0; padding:0; color:inherit; font:inherit;
+  text-align:left; cursor:pointer; min-width:0; min-height:40px; }
+.applink:hover .name { text-decoration:underline; }
+.detail a { color:var(--primary-color); }
+.detail + .actions { position:sticky; bottom:-20px; margin:8px -20px -20px; padding:10px 20px;
+  background:var(--card-background-color); border-top:1px solid var(--divider-color); }
+.detail h4 { margin:16px 0 6px; font-size:14px; }
+.detail .item { border-top:1px solid var(--divider-color); padding:6px 0; overflow-wrap:anywhere; }
+.detail .pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; }
 .indent { display:inline-block; width:22px; flex:none; }
 .twisty { background:none; border:0; color:inherit; font:inherit; cursor:pointer; width:22px; flex:none; padding:0; }
 .gear { background:none; border:0; color:inherit; cursor:pointer; min-width:40px; min-height:40px; border-radius:20px; }
@@ -551,12 +561,12 @@ class TrueNASPanel extends HTMLElement {
     const note = (a) => esc(this._updateText(a)) + (a.state === "RUNNING" ? "" : " · start the app to update it");
     const list = this._list(apps, {
       columns: [
-        ["App", (a) => `<div class="row">${this._logo(a)}<span class="name">${esc(a.name)}</span></div>`],
+        ["App", (a) => this._appLink(a)],
         ["Update", note],
         ["", (a) => this._actions(this._updateButton(a))],
       ],
-      card: (a) => `<div class="card update"><div class="row">${this._logo(a)}
-          <div class="grow"><div class="name">${esc(a.name)}</div><div class="label">${note(a)}</div></div>
+      card: (a) => `<div class="card update"><div class="row">
+          <div class="grow">${this._appLink(a, `<div class="label">${note(a)}</div>`)}</div>
           ${this._updateButton(a)}</div></div>`,
     });
     return `<h2>Updates available</h2>${system}${list}`;
@@ -759,6 +769,67 @@ class TrueNASPanel extends HTMLElement {
           ${this._pill(s.kind, s.enabled ? "good" : "idle")}</div>
         ${this._actions(`${button(s)}${s.enabled ? "" : this._pill("Turned off", "idle")}`)}</div>`,
     });
+  }
+
+  _appLink(app, under = "") {
+    return `<button class="applink" data-app="${esc(app.uid)}" aria-label="Details for ${esc(app.name)}">${this._logo(app)}
+      <span><div class="name">${esc(app.name)}</div>${under}</span></button>`;
+  }
+
+  // "at least" when the app was already running the first time it was seen
+  _uptime(app) {
+    if (!app.since) return "";
+    const minutes = Math.max(0, Math.floor((Date.now() - new Date(app.since)) / 60000));
+    const days = Math.floor(minutes / 1440);
+    const hours = Math.floor((minutes % 1440) / 60);
+    const text = days ? `${days} d ${hours} h` : hours ? `${hours} h ${minutes % 60} min` : `${minutes} min`;
+    return app.since_exact ? text : `at least ${text}`;
+  }
+
+  _appDetails(uid) {
+    const inst = this._inst;
+    const app = inst.app.find((a) => a.uid === uid);
+    if (!app) return;
+    const d = app.details || {};
+    const section = (title, rows) => (rows.length ? `<h4>${title}</h4>${rows.map((r) => `<div class="item">${r}</div>`).join("")}` : "");
+    const link = (url, text) => `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>`;
+    const tone = (s) => (s === "running" ? "good" : s === "crashed" ? "bad" : s === "exited" ? "idle" : "warn");
+    const portal = /^https?:\/\//.test(app.portal) ? app.portal : "";
+    const up = this._uptime(app);
+    const facts = [
+      `State: ${esc(app.state)}`,
+      ...(up ? [`Uptime: ${esc(up)} <span class="label">(tracked by Home Assistant)</span>`] : []),
+      `Version: ${esc(app.human_version)}`,
+      `Source: ${app.custom_app ? "Custom app" : `Catalog${d.train ? `, ${esc(d.train)} train` : ""}`}`,
+      ...(d.networks?.length ? [`Network: ${esc(d.networks.join(", "))}`] : []),
+      ...[portal && link(portal, "Open web page"), d.home && link(d.home, "Project site"),
+        ...(d.sources || []).slice(0, 3).map((s) => link(s, s.replace(/^https?:\/\//, "")))].filter(Boolean),
+    ];
+    this._dialog.innerHTML = `<div class="detail"><div class="row">${this._logo(app)}<h3 class="grow">${esc(app.name)}</h3></div>
+      ${d.description ? `<p class="label">${esc(d.description)}</p>` : ""}
+      ${section("About", facts)}
+      ${section("Containers", (d.containers || []).map((c) => `<div class="row"><span class="grow name">${esc(c.name)}</span>
+          ${this._pill(c.state, tone(c.state))}</div><div class="label">${esc(c.image)}</div>`))}
+      ${section("Ports", (d.ports || []).map((p) => `<b>${esc(p.host)}</b> on the NAS → ${esc(p.container)}/${esc(p.protocol)} in the app`))}
+      ${section("Storage", (d.volumes || []).map((v) => `<b>${esc(v.destination)}</b>${v.readonly ? " (read only)" : ""}
+          <div class="label">${v.type === "volume" ? "Docker volume: " : ""}${esc(v.source)}</div>`))}
+      ${app.state === "STOPPED" ? `<p class="label">TrueNAS lists containers, ports and storage only while an app is running.</p>` : ""}
+      ${app.update_available && !app.custom_app ? `<h4>What's in the update</h4><div id="changes" class="label">Loading…</div>` : ""}
+      ${d.notes ? `<details><summary>TrueNAS notes</summary><div class="pre">${esc(d.notes)}</div></details>` : ""}
+      </div>
+      <div class="actions"><button class="act" data-close>Close</button></div>`;
+    this._dialog.showModal();
+    this._dialog.scrollTop = 0;
+
+    const changes = this._dialog.querySelector("#changes");
+    if (!changes) return;
+    this._hass
+      .callWS({ type: "truenas/upgrade_summary", entry_id: inst.entry_id, uid })
+      .then(({ version, changelog }) => {
+        changes.className = "pre";
+        changes.textContent = `${version}\n${changelog || "No release notes."}`;
+      })
+      .catch((err) => (changes.textContent = `Could not load: ${err?.message || err}`));
   }
 
   async _rollback(uid) {
@@ -1002,14 +1073,15 @@ class TrueNASPanel extends HTMLElement {
         empty: "No apps.",
         attrs: match,
         columns: [
-          ["App", (a) => `<div class="row">${this._logo(a)}<span class="name">${esc(a.name)}</span></div>`],
+          ["App", (a) => this._appLink(a)],
           ["State", state],
+          ["Uptime", (a) => esc(this._uptime(a) || "—")],
           ["Version", (a) => `${esc(a.human_version)}${update(a)}`],
           ["", (a) => this._actions(buttons(a))],
         ],
         card: (a) => `<div class="card ${this._hasUpdate(a) ? "update" : ""}" data-match="${esc(a.name.toLowerCase())}">
-          <div class="row">${this._logo(a)}<div class="grow"><div class="name">${esc(a.name)}</div>
-            <div class="label">${esc(a.human_version)}</div>${update(a)}</div>${state(a)}</div>
+          <div class="row"><div class="grow">${this._appLink(a, `<div class="label">${esc(a.human_version)}${
+              this._uptime(a) ? ` · up ${esc(this._uptime(a))}` : ""}</div>${update(a)}`)}</div>${state(a)}</div>
           ${this._actions(buttons(a))}</div>`,
       })}`;
   }
@@ -1391,6 +1463,8 @@ class TrueNASPanel extends HTMLElement {
       this._showGraph(d.graph, d.title);
     } else if (d.close !== undefined) {
       this._dialog.close();
+    } else if (d.app !== undefined) {
+      this._appDetails(d.app);
     } else if (d.rollback !== undefined) {
       this._rollback(d.rollback);
     } else if (d.kind) {

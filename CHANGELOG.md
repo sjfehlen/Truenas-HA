@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.10.0] - 2026-12-23
+
+### Added
+- Tap an app's name or icon for its containers, ports, storage, network, links, TrueNAS
+  notes (admins only) and what its pending update brings.
+- App uptime. TrueNAS doesn't report it, so the integration tracks it from when it first
+  sees an app running, and says "at least" when the real start is unknown.
+
 ## [2.9.0] - 2026-12-23
 
 ### Changed
