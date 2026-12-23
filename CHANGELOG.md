@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Roll back** on each catalog app returns it to an earlier version. Data is not rolled back.
-- SMB and NFS shares on the Storage tab.
+- SMB and NFS shares on the Storage tab, each with a button to turn it off or on.
 - A **Disk health** tab with temperature and ZFS error counts for each disk, plus SMART
   results, bad sectors and SSD wear if you add your Scrutiny address under Configure.
   Disks moved here from Storage, and disk faults are flagged and notified.

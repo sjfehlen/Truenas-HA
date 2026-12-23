@@ -352,3 +352,12 @@ async def test_disk_health(hass, nas, hass_ws_client, aioclient_mock):
     await refresh(hass, coordinator)
     assert not coordinator.scrutiny.reachable
     assert next(iter(coordinator.ds["disk"].values()))["health"]["smart"]["reallocated"] == 8
+
+
+async def test_share_toggle(hass, nas, hass_ws_client):
+    entry, _ = await setup(hass)
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "truenas/action", "entry_id": entry.entry_id,
+                            "kind": "share", "action": "disable", "uid": "SMB-1"})
+    assert (await client.receive_json())["success"]
+    assert ("sharing.smb.update", [1, {"enabled": False}]) in nas.calls

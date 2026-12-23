@@ -95,11 +95,13 @@ def run_action(
             _call(coordinator.api, "alert.dismiss", [alert_id])
         return
 
+    # SMB and NFS shares have their own API namespaces
+    share = kind == "share" and action in ("enable", "disable")
     rollback = (kind, action) == ("app", "rollback")
     if rollback and not version:
         raise HomeAssistantError("Pick a version to roll back to")
 
-    if not rollback and (kind, action) not in ACTIONS:
+    if not (rollback or share) and (kind, action) not in ACTIONS:
         raise HomeAssistantError(f"Unknown action {kind}.{action}")
 
     item = {}
@@ -111,7 +113,10 @@ def run_action(
         if item is None:
             raise HomeAssistantError(f"That {kind} no longer exists on TrueNAS")
 
-    if rollback:
+    if share:
+        method = f"sharing.{item['kind'].lower()}.update"
+        args = [item["id"], {"enabled": action == "enable"}]
+    elif rollback:
         # Version only: rolling back the snapshot would discard newer app data
         method = "app.rollback"
         args = [item["id"], {"app_version": version, "rollback_snapshot": False}]

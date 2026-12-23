@@ -211,6 +211,7 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
             for share in source:
                 path = share.get("path", "")
                 shares[f"{kind}-{share.get('id')}"] = {
+                    "id": share.get("id"),
                     "kind": kind,
                     "name": share.get("name") or path.rsplit("/", 1)[-1],
                     "path": path,

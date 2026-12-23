@@ -614,7 +614,10 @@ class TrueNASPanel extends HTMLElement {
           <div class="label">${esc(s.path)}${s.readonly ? " · read only" : ""}</div>
           ${s.comment ? `<div class="label">${esc(s.comment)}</div>` : ""}</div>
           ${this._pill(s.kind, s.enabled ? "good" : "idle")}</div>
-        ${s.enabled ? "" : `<div class="label">Turned off</div>`}</div>`)
+        <div class="actions">${s.enabled
+          ? this._button("Turn off", "share", "disable", `${s.kind}-${s.id}`, { danger: true })
+          : this._button("Turn on", "share", "enable", `${s.kind}-${s.id}`)}
+          ${s.enabled ? "" : this._pill("Turned off", "idle")}</div></div>`)
       .join("")}</div>`;
   }
 
@@ -1147,14 +1150,15 @@ class TrueNASPanel extends HTMLElement {
     else if (kind === "alert") name = `this ${this._klassName(item.klass)} alert`;
     else if (item) name = (kind === "cloudsync" && item.description) || item.name || item.service || item.dataset;
     const verbs = { start: "Start", stop: "Stop", restart: "Restart", update: "Update", pull: "Update", run: "Run", abort: "Abort",
-      snapshot: "Take a snapshot of", dismiss: "Clear", scrub: "Scrub", reboot: "Reboot", shutdown: "Shut down" };
+      snapshot: "Take a snapshot of", enable: "Turn on", disable: "Turn off", dismiss: "Clear", scrub: "Scrub", reboot: "Reboot", shutdown: "Shut down" };
     const notes = [];
-    const danger = ["stop", "abort", "reboot", "shutdown"].includes(action) || (kind === "vm" && action === "restart");
+    const danger = ["stop", "abort", "reboot", "shutdown", "disable"].includes(action) || (kind === "vm" && action === "restart");
     if (kind === "system") notes.push("Every app, VM and share on this NAS goes down, including Home Assistant if it runs here.");
     if (action === "shutdown") notes.push("You will need to power it on by hand.");
     if (kind === "vm" && action !== "start") notes.push("If this VM runs Home Assistant, this page and all automations stop.");
     if (kind === "app" && action === "update") notes.push(`Upgrades to ${item.latest_version}.`);
     if (kind === "app" && action === "pull") notes.push("Pulls the new image and redeploys the app.");
+    if (kind === "share" && action === "disable") notes.push(`Anything connected to this ${item.kind} share loses access until you turn it back on.`);
     if (kind === "cronjob") notes.push("Runs this command on the NAS now, the same as its schedule would.");
     if (kind === "app" && action === "restart") notes.push("The app's containers are redeployed.");
 
@@ -1164,7 +1168,7 @@ class TrueNASPanel extends HTMLElement {
       ${notes.map((n) => `<p>${esc(n)}</p>`).join("")}
       ${typed ? `<label>Type <b>${esc(name)}</b> to confirm<input autocomplete="off" autocapitalize="off"></label>` : ""}
       <div class="actions"><button class="act" data-close>Cancel</button>
-        <button class="act solid ${danger ? "danger" : ""}" id="ok" ${typed ? "disabled" : ""}>${verbs[action].split(" ")[0]}</button></div>`;
+        <button class="act solid ${danger ? "danger" : ""}" id="ok" ${typed ? "disabled" : ""}>${kind === "share" ? verbs[action] : verbs[action].split(" ")[0]}</button></div>`;
     const ok = this._dialog.querySelector("#ok");
     const input = this._dialog.querySelector("input");
     if (input) input.oninput = () => (ok.disabled = input.value.trim().toLowerCase() !== String(name).toLowerCase());

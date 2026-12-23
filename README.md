@@ -7,7 +7,7 @@ This is an updated version of the TrueNAS integration for Home Assistant, compat
 The sidebar gets a **TrueNAS** entry (admins only unless you turn that off under the
 integration's **Configure** button): host status and alerts, pool, disk and
 dataset storage with graphs, apps, tasks, services and VMs. Catalog apps can be rolled back to an earlier version
-(the app version only, not its data), and SMB and NFS shares are listed on Storage.
+(the app version only, not its data), and SMB and NFS shares can be turned off and on from Storage.
 
 The **Disk health** tab works from TrueNAS alone. Adding a Scrutiny address under
 **Configure** is optional and adds SMART results.
