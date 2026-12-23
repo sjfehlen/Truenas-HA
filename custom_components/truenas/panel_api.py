@@ -90,6 +90,15 @@ def build_instance(
     }
     payload["system"].pop("system_serial", None)
 
+    # A version skipped in Home Assistant is not counted as a pending update
+    update_entity = entity_id("update", "system_update")
+    state = hass.states.get(update_entity) if update_entity else None
+    skipped = state.attributes.get("skipped_version") if state else None
+    payload["system"]["update_skipped"] = bool(
+        payload["system"].get("update_available")
+        and skipped == payload["system"].get("update_version")
+    )
+
     for path, data in list(coordinator.ds.items()):
         if path == "system_info":
             continue

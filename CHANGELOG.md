@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.1] - 2026-12-23
+
+### Fixed
+- The Updates tile says what the update is, and opens the System tab for a TrueNAS
+  update instead of an Apps list that doesn't show it.
+- A TrueNAS version you skipped in Home Assistant is no longer counted.
+
 ## [2.6.0] - 2026-12-23
 
 ### Added

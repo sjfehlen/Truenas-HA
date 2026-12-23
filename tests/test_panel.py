@@ -239,3 +239,21 @@ async def test_ignored_services_and_image_update(hass, nas, hass_ws_client):
     while (await client.receive_json())["type"] != "result":
         pass
     assert ("app.pull_images", ["mealie", {"redeploy": True}]) in nas.calls
+
+
+async def test_skipped_system_update(hass, nas, hass_ws_client):
+    nas.data["update.status"] = {"code": "NORMAL", "status": {"new_version": {"version": "99.0"}}}
+    await setup(hass)
+    client = await hass_ws_client(hass)
+
+    async def system(msg_id):
+        await client.send_json({"id": msg_id, "type": "truenas/subscribe"})
+        await client.receive_json()
+        return (await client.receive_json())["event"]["instances"][0]["system"]
+
+    before = await system(1)
+    assert before["update_available"] and not before["update_skipped"]
+
+    entity = next(s.entity_id for s in hass.states.async_all("update") if s.attributes.get("latest_version") == "99.0")
+    await hass.services.async_call("update", "skip", {"entity_id": entity}, blocking=True)
+    assert (await system(2))["update_skipped"]

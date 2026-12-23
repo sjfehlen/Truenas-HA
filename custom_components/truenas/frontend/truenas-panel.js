@@ -421,12 +421,19 @@ class TrueNASPanel extends HTMLElement {
       : "New version";
   }
 
+  _systemUpdate(inst) {
+    return inst.system.update_available && !inst.system.update_skipped;
+  }
+
+  _systemUpdateCard(inst) {
+    const s = inst.system;
+    return `<div class="card banner update"><div class="name">TrueNAS ${esc(s.version)} → ${esc(s.update_version)}</div>
+      <div class="label">${s.update_skipped ? "You skipped this version. " : ""}Install it from the TrueNAS web page.</div></div>`;
+  }
+
   _updates(inst) {
     const apps = inst.app.filter((a) => this._hasUpdate(a)).sort((a, b) => a.name.localeCompare(b.name));
-    const system = inst.system.update_available
-      ? `<div class="card banner update"><div class="name">TrueNAS ${esc(inst.system.update_version)}</div>
-          <div class="label">Install it from the TrueNAS web page.</div></div>`
-      : "";
+    const system = this._systemUpdate(inst) ? this._systemUpdateCard(inst) : "";
     if (!apps.length && !system) return "";
     return `<h2>Updates available</h2>${system}<div class="grid">${apps
       .map((a) => `<div class="card update"><div class="row">${this._logo(a)}
@@ -452,7 +459,13 @@ class TrueNASPanel extends HTMLElement {
     const stopped = apps.filter((a) => a.state === "STOPPED").length;
     const crashed = apps.filter((a) => a.state === "CRASHED").length;
     const other = apps.length - running - stopped - crashed;
-    const updates = apps.filter((a) => this._hasUpdate(a)).length + (inst.system.update_available ? 1 : 0);
+    const appUpdates = apps.filter((a) => this._hasUpdate(a)).length;
+    const systemUpdate = this._systemUpdate(inst);
+    const updates = appUpdates + (systemUpdate ? 1 : 0);
+    const updateNames = [
+      systemUpdate ? "TrueNAS" : "",
+      appUpdates ? `${appUpdates} app${appUpdates > 1 ? "s" : ""}` : "",
+    ].filter(Boolean).join(" · ");
     const tasks = this._allTasks(inst);
     const failed = tasks.filter((t) => ["FAILED", "ERROR"].includes(t.state)).length;
     const busy = tasks.filter((t) => ["RUNNING", "WAITING"].includes(t.state)).length;
@@ -474,7 +487,7 @@ class TrueNASPanel extends HTMLElement {
         ${this._stat("apps", "Apps running", `${running} of ${apps.length}`,
           [`${stopped} stopped`, crashed ? `${crashed} crashed` : "", other ? `${other} changing` : ""].filter(Boolean).join(" · "),
           crashed ? "bad" : "")}
-        ${this._stat("apps", "Updates", updates, updates ? "available" : "up to date", updates ? "warn" : "")}
+        ${this._stat(systemUpdate && !appUpdates ? "system" : "apps", "Updates", updates, updates ? updateNames : "up to date", updates ? "warn" : "")}
         ${this._stat("storage", "Healthy pools", `${healthy} of ${inst.pool.length}`,
           healthy < inst.pool.length ? "needs attention" : "no faults", healthy < inst.pool.length ? "bad" : "")}
         ${this._stat("tasks", "Failed tasks", failed, `${busy} running · ${tasks.length} total`, failed ? "bad" : "")}
@@ -489,6 +502,7 @@ class TrueNASPanel extends HTMLElement {
     const s = inst.system;
     const e = inst.entities;
     return `
+      ${s.update_available ? this._systemUpdateCard(inst) : ""}
       <div class="tiles">
         ${this._tile("Host", s.hostname)}
         ${this._tile("Version", s.version)}
