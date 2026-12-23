@@ -403,6 +403,7 @@ class TrueNASPanel extends HTMLElement {
     const of = (type, items, title) => items.map((t) => ({ type, title: title(t), state: t.state }));
     return [
       ...of("Cloud sync", inst.cloudsync, (t) => t.description),
+      ...of("Cron job", inst.cronjob || [], (t) => t.name),
       ...of("Rsync", inst.rsynctask, (t) => t.name),
       ...of("Replication", inst.replication, (t) => t.name),
       ...of("Snapshot task", inst.snapshottask, (t) => t.dataset),
@@ -773,13 +774,15 @@ class TrueNASPanel extends HTMLElement {
             ${running && t.job_percent ? this._meter(t.job_percent).replace(/ class="(bad|warn)"/, "") : ""}
             <div class="actions">${running && abort
               ? this._button("Abort", kind, "abort", t.uid, { danger: true })
-              : this._button("Run now", kind, "run", t.uid, { disabled: running })}
+              : this._button("Run now", kind, "run", t.uid, { disabled: running || (kind === "cronjob" && !t.enabled) })}
               ${t.enabled ? "" : this._pill("Schedule disabled", "idle")}</div></div>`;
         })
         .join("")}</div>`;
     };
     const finished = (t) => `Last finished ${when(t.time_finished)}`;
     return (
+      group("Cron jobs", "cronjob", inst.cronjob || [], (t) => t.name,
+        (t) => `${t.schedule} · ${t.time_finished ? `last finished ${when(t.time_finished)}` : "no run since TrueNAS restarted"}`) +
       group("Cloud sync", "cloudsync", inst.cloudsync, (t) => t.description, finished, { abort: true }) +
       group("Rsync", "rsynctask", inst.rsynctask, (t) => t.name, finished, { abort: true }) +
       group("Replication", "replication", inst.replication, (t) => t.name, finished) +
@@ -1111,6 +1114,7 @@ class TrueNASPanel extends HTMLElement {
     if (kind === "vm" && action !== "start") notes.push("If this VM runs Home Assistant, this page and all automations stop.");
     if (kind === "app" && action === "update") notes.push(`Upgrades to ${item.latest_version}.`);
     if (kind === "app" && action === "pull") notes.push("Pulls the new image and redeploys the app.");
+    if (kind === "cronjob") notes.push("Runs this command on the NAS now, the same as its schedule would.");
     if (kind === "app" && action === "restart") notes.push("The app's containers are redeployed.");
 
     // Host power needs the hostname typed, so a stray tap can't do it

@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Roll back** on each catalog app returns it to an earlier version. Data is not rolled back.
 - SMB and NFS shares on the Storage tab.
+- Cron jobs on the Tasks tab with their schedule, last result and **Run now**. Failures
+  are flagged and notified like other tasks. Disabled jobs can't be run from here.
 - A **Send problems to** setting under Configure pushes new problems to your phone, and
   clears them when they are fixed.
 - Sensors for widgets: problems, updates, apps running, and each pool's usage.

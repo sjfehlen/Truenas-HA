@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -61,6 +61,7 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
             "app": {},
             "alert": {},
             "share": {},
+            "cronjob": {},
         }
         # Data paths whose latest query succeeded; only these can show orphans
         self.loaded: set[str] = set()
@@ -109,6 +110,7 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
             self.get_app,
             self.get_alerts,
             self.get_shares,
+            self.get_cronjob,
         ]
 
         for job in jobs:
@@ -195,6 +197,57 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
                 }
 
         self.ds["share"] = shares
+
+    # ---------------------------
+    #   get_cronjob
+    # ---------------------------
+    def get_cronjob(self) -> None:
+        """Get cron jobs and how their last run went.
+
+        Scheduled runs go through the cronjob.run job, so their result is in the
+        job list. TrueNAS forgets jobs when it restarts.
+        """
+        source = self._fetch("cronjob", "cronjob.query", "id")
+        if source is None:
+            return
+
+        jobs = self.api.query("core.get_jobs", [[["method", "=", "cronjob.run"]]])
+        latest = {}
+        for job in sorted(
+            jobs if isinstance(jobs, list) else [], key=lambda j: j.get("id", 0)
+        ):
+            if args := job.get("arguments"):
+                latest[args[0]] = job
+
+        cronjobs = {}
+        for entry in source:
+            uid = entry["id"]
+            schedule = entry.get("schedule") or {}
+            # The command is left out: it can hold passwords
+            item = {
+                "id": uid,
+                "name": entry.get("description") or f"Cron job {uid}",
+                "enabled": bool(entry.get("enabled")),
+                "schedule": " ".join(
+                    str(schedule.get(k, "*"))
+                    for k in ("minute", "hour", "dom", "month", "dow")
+                ),
+                "state": "unknown",
+                "time_finished": None,
+            }
+            old = self.ds["cronjob"].get(uid, {})
+            item["state"] = old.get("state", item["state"])
+            item["time_finished"] = old.get("time_finished")
+            if job := latest.get(uid):
+                item["state"] = job.get("state", "unknown")
+                finished = (job.get("time_finished") or {}).get("$date")
+                if finished:
+                    item["time_finished"] = datetime.fromtimestamp(
+                        finished / 1000, timezone.utc
+                    )
+            cronjobs[uid] = item
+
+        self.ds["cronjob"] = cronjobs
 
     # ---------------------------
     #   get_systeminfo

@@ -9,6 +9,7 @@ from .const import CONF_IGNORED_SERVICES, DOMAIN, INFO_ALERT_LEVELS
 
 TASKS = {
     "cloudsync": ("Cloud sync", "description"),
+    "cronjob": ("Cron job", "name"),
     "rsynctask": ("Rsync", "name"),
     "replication": ("Replication", "name"),
     "snapshottask": ("Snapshot task", "dataset"),

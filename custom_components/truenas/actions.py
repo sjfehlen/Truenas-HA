@@ -29,6 +29,7 @@ ACTIONS = {
     ("cloudsync", "abort"): ("cloudsync.abort", lambda i: [i["id"]]),
     ("rsynctask", "run"): ("rsynctask.run", lambda i: [i["id"]]),
     ("rsynctask", "abort"): ("core.job_abort", lambda i: [i["job_id"]]),
+    ("cronjob", "run"): ("cronjob.run", lambda i: [i["id"], True]),
     ("replication", "run"): ("replication.run", lambda i: [i["id"]]),
     ("snapshottask", "run"): ("pool.snapshottask.run", lambda i: [i["id"]]),
     ("dataset", "snapshot"): (

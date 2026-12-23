@@ -301,3 +301,21 @@ async def test_notifications_and_summary_sensors(hass, nas):
     await refresh(hass, coordinator, 2)
     assert sent[1:] == [("clear_notification", "alert:u1")]
     assert hass.states.get("sensor.truenas_problems").state == "0"
+
+
+async def test_cron_jobs(hass, nas, hass_ws_client):
+    nas.data["core.get_jobs"][0]["state"] = "FAILED"
+    entry, _ = await setup(hass)
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "truenas/subscribe"})
+    await client.receive_json()
+    (job,) = (await client.receive_json())["event"]["instances"][0]["cronjob"]
+    assert (job["name"], job["state"], job["schedule"]) == ("Proton backup", "FAILED", "0 2 * * 2")
+    assert "command" not in job
+    assert "Cron job failed: Proton backup" in hass.states.get("sensor.truenas_problems").attributes["problems"]
+
+    await client.send_json({"id": 2, "type": "truenas/action", "entry_id": entry.entry_id,
+                            "kind": "cronjob", "action": "run", "uid": "5"})
+    while (await client.receive_json())["type"] != "result":
+        pass
+    assert ("cronjob.run", [5, True]) in nas.calls

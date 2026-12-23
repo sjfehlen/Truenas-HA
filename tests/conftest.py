@@ -32,6 +32,11 @@ DATA = {
     "sharing.nfs.query": [{"id": 1, "path": "/mnt/tank/backup", "ro": True}],
     "app.rollback_versions": ["0.9"],
     "app.rollback": None,
+    "cronjob.query": [{"id": 5, "description": "Proton backup", "enabled": True, "command": "rclone sync secret",
+                       "schedule": {"minute": "0", "hour": "2", "dom": "*", "month": "*", "dow": "2"}}],
+    "core.get_jobs": [{"id": 9, "arguments": [5, True], "state": "SUCCESS",
+                       "time_finished": {"$date": 1798000000000}}],
+    "cronjob.run": None,
 }
 
 
