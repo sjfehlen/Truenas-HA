@@ -5,12 +5,40 @@ This is an updated version of the TrueNAS integration for Home Assistant, compat
 ## Sidebar panel
 
 The sidebar gets a **TrueNAS** entry (admins only unless you turn that off under the
-integration's **Configure** button): host status and alerts, pool, disk and
-dataset storage with graphs, apps, tasks, services and VMs. Catalog apps can be rolled back to an earlier version
-(the app version only, not its data), and SMB and NFS shares can be turned off and on from Storage.
+integration's **Configure** button) with five tabs:
 
-The **Disk health** tab works from TrueNAS alone. Adding a Scrutiny address under
-**Configure** is optional and adds SMART results.
+| Tab | What's in it |
+| --- | --- |
+| Overview | Problems, updates, counts and TrueNAS alerts |
+| Storage | Pools with a breakdown and history, datasets, disk health, shares |
+| Apps | Start, stop, update and roll back (catalog apps only; the app version, not its data) |
+| Tasks | Cron, cloud sync, rsync, replication and snapshot tasks, failures first |
+| System | Host status and graphs, power, services, VMs |
+
+Wide screens show lists as tables; phones show cards with the tabs along the bottom.
+
+Disk health works from TrueNAS alone. Adding a Scrutiny address under **Configure** is
+optional and adds SMART results.
+
+*All names and numbers in the screenshots are made up.*
+
+![Overview](docs/screenshots/overview.png)
+
+![Storage pools and breakdown](docs/screenshots/storage.png)
+
+![Disk health](docs/screenshots/disks.png)
+
+![Apps](docs/screenshots/apps.png)
+
+![Datasets](docs/screenshots/datasets.png)
+
+![Tasks](docs/screenshots/tasks.png)
+
+<p>
+  <img src="docs/screenshots/phone-overview.png" alt="Overview on a phone" width="260">
+  <img src="docs/screenshots/phone-apps.png" alt="Apps on a phone" width="260">
+  <img src="docs/screenshots/phone-storage.png" alt="Storage breakdown on a phone" width="260">
+</p>
 
 ### Phone notifications and widgets
 
@@ -20,7 +48,7 @@ For home screen widgets, use the Home Assistant app with the `problems`, `update
 
 ### Alert webhook
 
-Copy the URL from the panel's **Settings** tab. In TrueNAS, add an alert
+Copy the URL from the panel's settings (the icon in the top right). In TrueNAS, add an alert
 service of type **Slack** with that URL. Alerts then arrive as the `truenas_webhook`
 event, with `instance`, `title`, `message` and `level`. Scripts can post
 `{"title": "...", "message": "...", "level": "..."}` to the same URL. The webhook only

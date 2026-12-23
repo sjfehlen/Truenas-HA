@@ -4,14 +4,20 @@
 
 const TABS = [
   ["overview", "Overview", "mdi:view-dashboard"],
-  ["system", "System", "mdi:nas"],
   ["storage", "Storage", "mdi:database"],
-  ["disks", "Disk health", "mdi:harddisk"],
   ["apps", "Apps", "mdi:apps"],
   ["tasks", "Tasks", "mdi:sync"],
-  ["services", "Services & VMs", "mdi:cog"],
-  ["settings", "Settings", "mdi:tune"],
+  ["system", "System", "mdi:nas"],
 ];
+
+// Pages inside a tab
+const SUBS = {
+  storage: [["pools", "Pools"], ["datasets", "Datasets"], ["disks", "Disks"], ["shares", "Shares"]],
+  system: [["host", "Host"], ["services", "Services"], ["vms", "VMs"]],
+};
+
+// From this width, lists are tables instead of cards
+const WIDE = "(min-width: 1000px)";
 
 const RANGES = {
   "24h": { hours: 24, period: "5minute" },
@@ -77,7 +83,7 @@ nav button { flex:1 0 auto; background:none; border:0; border-bottom:3px solid t
   align-items:center; justify-content:center; }
 nav button[hidden] { display:none; }
 nav button[aria-selected="true"] { opacity:1; border-bottom-color:currentColor; }
-main { padding:12px; max-width:1200px; margin:0 auto; padding-bottom:calc(32px + env(safe-area-inset-bottom)); }
+main { padding:12px; max-width:1400px; margin:0 auto; padding-bottom:calc(32px + env(safe-area-inset-bottom)); }
 h2 { font-size:16px; font-weight:500; margin:20px 4px 8px; }
 .grid { display:grid; gap:12px; grid-template-columns:repeat(auto-fill, minmax(min(300px, 100%), 1fr)); }
 .tiles { display:grid; gap:8px; grid-template-columns:repeat(auto-fill, minmax(140px, 1fr)); }
@@ -146,6 +152,37 @@ dialog::backdrop { background:rgba(0,0,0,.5); }
 dialog h3 { margin:0 0 10px; font-size:18px; }
 dialog input { width:100%; margin-top:8px; }
 dialog .actions { justify-content:flex-end; }
+.subnav { display:flex; margin-bottom:12px; }
+.subnav .seg button { min-width:88px; }
+.tablewrap { overflow-x:auto; padding:0; }
+table { border-collapse:collapse; width:100%; font-size:14px; }
+th, td { text-align:left; padding:8px 12px; border-top:1px solid var(--divider-color); vertical-align:middle; }
+th { border-top:0; font-weight:500; font-size:12px; color:var(--secondary-text-color); white-space:nowrap; }
+td.num, th.num { text-align:right; white-space:nowrap; }
+td .actions { margin-top:0; flex-wrap:nowrap; justify-content:flex-end; }
+td button.act { min-height:34px; padding:4px 12px; white-space:nowrap; }
+tr.update td:first-child { box-shadow:inset 3px 0 var(--warning-color, #b26a00); }
+td .meter { width:140px; margin:0 0 4px; }
+/* Same columns in every task group */
+.tasks table { table-layout:fixed; }
+.tasks th:nth-child(1) { width:36%; } .tasks th:nth-child(2) { width:18%; }
+.tasks th:nth-child(3), .tasks th:nth-child(4) { width:17%; } .tasks th:nth-child(5) { width:12%; }
+.indent { display:inline-block; width:22px; flex:none; }
+.twisty { background:none; border:0; color:inherit; font:inherit; cursor:pointer; width:22px; flex:none; padding:0; }
+.gear { background:none; border:0; color:inherit; cursor:pointer; min-width:40px; min-height:40px; border-radius:20px; }
+.gear[aria-pressed="true"] { background:rgba(255,255,255,.2); }
+.gear[hidden] { display:none; }
+@media (max-width: 700px) {
+  nav { position:fixed; left:0; right:0; bottom:0; z-index:2; padding-bottom:env(safe-area-inset-bottom);
+    background:var(--app-header-background-color, var(--primary-color)); }
+  nav button { flex:1 1 0; flex-direction:column; gap:2px; padding:6px 2px; font-size:12px; min-height:56px;
+    border-bottom:0; border-top:3px solid transparent; }
+  nav button[aria-selected="true"] { border-top-color:currentColor; }
+  main { padding-bottom:calc(88px + env(safe-area-inset-bottom)); }
+  .subnav .seg { display:flex; width:100%; }
+  .subnav .seg button { flex:1; min-width:0; }
+  .toast { bottom:calc(72px + env(safe-area-inset-bottom)) !important; }
+}
 .toast { position:fixed; left:12px; right:12px; bottom:calc(12px + env(safe-area-inset-bottom)); margin:auto;
   max-width:520px; background:var(--primary-text-color); color:var(--primary-background-color);
   border-radius:8px; padding:12px 16px; z-index:3; }
@@ -157,7 +194,11 @@ class TrueNASPanel extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this._data = null;
     this._error = "";
-    this._tab = localStorage.getItem("truenas.tab") || "overview";
+    this._tab = "overview";
+    this._sub = { storage: "pools", system: "host" };
+    this._restore();
+    this._media = window.matchMedia(WIDE);
+    this._resized = () => this._render();
     this._range = localStorage.getItem("truenas.range") || "24h";
     this._selected = null;
     this._search = "";
@@ -186,11 +227,13 @@ class TrueNASPanel extends HTMLElement {
 
   connectedCallback() {
     this._build();
+    this._media.addEventListener("change", this._resized);
     this._subscribe();
   }
 
   disconnectedCallback() {
     this._unsubscribe();
+    this._media.removeEventListener("change", this._resized);
     clearTimeout(this._toastTimer);
   }
 
@@ -232,6 +275,36 @@ class TrueNASPanel extends HTMLElement {
     return all.find((i) => i.entry_id === this._selected) || all[0];
   }
 
+  // ------------------------------------------------------------ navigation
+
+  _restore() {
+    const saved = (key) => localStorage.getItem(`truenas.${key}`);
+    const tab = saved("tab");
+    for (const [main, subs] of Object.entries(SUBS)) {
+      const sub = saved(`sub.${main}`);
+      if (subs.some(([id]) => id === sub)) this._sub[main] = sub;
+    }
+    // Earlier versions saved tabs that are now pages inside one
+    if (tab) this._go(tab, false);
+  }
+
+  // A tab, or a page inside one
+  _go(target, save = true) {
+    const parent = Object.keys(SUBS).find((main) => SUBS[main].some(([id]) => id === target));
+    if (target === "storage") this._sub.storage = "pools";
+    else if (target === "system") this._sub.system = "host";
+    else if (parent) this._sub[parent] = target;
+    const tab = parent || target;
+    if (tab !== "settings" && !TABS.some(([id]) => id === tab)) return;
+    this._tab = tab;
+    if (save) this._save();
+  }
+
+  _save() {
+    localStorage.setItem("truenas.tab", this._tab);
+    for (const [main, sub] of Object.entries(this._sub)) localStorage.setItem(`truenas.sub.${main}`, sub);
+  }
+
   // ----------------------------------------------------------------- shell
 
   _build() {
@@ -242,6 +315,7 @@ class TrueNASPanel extends HTMLElement {
           <ha-menu-button></ha-menu-button>
           <h1>TrueNAS</h1>
           <select id="instance" aria-label="TrueNAS system" hidden></select>
+          <button class="gear" data-tab="settings" aria-label="Settings" hidden><ha-icon icon="mdi:tune"></ha-icon></button>
         </div>
         <nav role="tablist">${TABS.map(
           ([id, label, icon]) =>
@@ -288,8 +362,10 @@ class TrueNASPanel extends HTMLElement {
     if (this._hass && !admin && this._tab === "settings") this._tab = "overview";
     this.shadowRoot.querySelectorAll("nav button").forEach((b) => {
       b.setAttribute("aria-selected", String(b.dataset.tab === this._tab));
-      b.hidden = b.dataset.tab === "settings" && !admin;
     });
+    const gear = this.shadowRoot.querySelector(".gear");
+    gear.hidden = !admin;
+    gear.setAttribute("aria-pressed", String(this._tab === "settings"));
 
     const all = this._data?.instances || [];
     const select = this.shadowRoot.querySelector("#instance");
@@ -308,7 +384,14 @@ class TrueNASPanel extends HTMLElement {
     // Keep the search box focused across live refreshes
     const focused = this.shadowRoot.activeElement?.id === "search";
     const scroll = this.scrollTop;
-    this._main.innerHTML = this._banners(inst) + this[`_${this._tab}`](inst);
+    const subs = SUBS[this._tab];
+    const page = subs ? this._sub[this._tab] : this._tab;
+    const switcher = subs
+      ? `<div class="subnav"><div class="seg" role="group">${subs
+          .map(([id, label]) => `<button data-tab="${id}" aria-pressed="${id === page}">${label}</button>`)
+          .join("")}</div></div>`
+      : "";
+    this._main.innerHTML = this._banners(inst) + switcher + this[`_${page}`](inst);
     this._filter();
     if (focused) {
       const input = this._main.querySelector("#search");
@@ -381,22 +464,44 @@ class TrueNASPanel extends HTMLElement {
       <div class="chart" data-series="${esc(JSON.stringify(shown))}"></div></div>`;
   }
 
+  // Cards on a phone, a table on a wide screen. columns: [heading, cell, isNumber]
+  _list(items, { columns, card, attrs = () => "", empty = "" }) {
+    if (!items.length) return empty ? `<div class="empty">${empty}</div>` : "";
+    if (!this._media.matches) return `<div class="grid">${items.map(card).join("")}</div>`;
+    return this._table(
+      columns.map(([heading, , number]) => `<th class="${number ? "num" : ""}">${heading}</th>`).join(""),
+      items
+        .map((item) => `<tr ${attrs(item)}>${columns
+          .map(([, cell, number]) => `<td class="${number ? "num" : ""}">${cell(item)}</td>`)
+          .join("")}</tr>`)
+        .join("")
+    );
+  }
+
+  _table(head, rows) {
+    return `<div class="card tablewrap"><table><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>`;
+  }
+
+  _actions(html) {
+    return `<div class="actions">${html}</div>`;
+  }
+
   // ------------------------------------------------------------------ tabs
 
   // What is wrong right now, apart from TrueNAS's own alerts
   _problems(inst) {
     const out = [];
     const add = (tab, text, tone = "bad") => out.push({ tab, text, tone });
-    inst.pool.filter((p) => !p.healthy).forEach((p) => add("storage", `Pool ${p.name} is ${p.status}`));
+    inst.pool.filter((p) => !p.healthy).forEach((p) => add("pools", `Pool ${p.name} is ${p.status}`));
     inst.pool.filter((p) => p.usage >= 80).forEach((p) =>
-      add("storage", `Pool ${p.name} is ${num(p.usage, 0)} % full`, p.usage >= 90 ? "bad" : "warn"));
+      add("pools", `Pool ${p.name} is ${num(p.usage, 0)} % full`, p.usage >= 90 ? "bad" : "warn"));
     inst.disk.filter((d) => d.health?.reasons?.length).forEach((d) =>
       add("disks", `Disk ${d.name}: ${d.health.reasons.join(", ")}`, d.health.level === "bad" ? "bad" : "warn"));
     inst.app.filter((a) => a.state === "CRASHED").forEach((a) => add("apps", `App ${a.name} crashed`));
     this._allTasks(inst).filter((t) => ["FAILED", "ERROR"].includes(t.state)).forEach((t) =>
       add("tasks", `${t.type} "${t.title}" failed`));
     inst.vm.filter((v) => v.autostart && !v.running).forEach((v) =>
-      add("services", `VM ${v.name} should be running`, "warn"));
+      add("vms", `VM ${v.name} should be running`, "warn"));
     inst.service.filter((v) => v.enable && !v.running && !v.ignored).forEach((v) =>
       add("services", `Service ${v.service} starts at boot but is stopped`, "warn"));
     return out;
@@ -443,12 +548,18 @@ class TrueNASPanel extends HTMLElement {
     const apps = inst.app.filter((a) => this._hasUpdate(a)).sort((a, b) => a.name.localeCompare(b.name));
     const system = this._systemUpdate(inst) ? this._systemUpdateCard(inst) : "";
     if (!apps.length && !system) return "";
-    return `<h2>Updates available</h2>${system}<div class="grid">${apps
-      .map((a) => `<div class="card update"><div class="row">${this._logo(a)}
-          <div class="grow"><div class="name">${esc(a.name)}</div>
-            <div class="label">${esc(this._updateText(a))}${a.state === "RUNNING" ? "" : " · start the app to update it"}</div></div>
-          ${this._updateButton(a)}</div></div>`)
-      .join("")}</div>`;
+    const note = (a) => esc(this._updateText(a)) + (a.state === "RUNNING" ? "" : " · start the app to update it");
+    const list = this._list(apps, {
+      columns: [
+        ["App", (a) => `<div class="row">${this._logo(a)}<span class="name">${esc(a.name)}</span></div>`],
+        ["Update", note],
+        ["", (a) => this._actions(this._updateButton(a))],
+      ],
+      card: (a) => `<div class="card update"><div class="row">${this._logo(a)}
+          <div class="grow"><div class="name">${esc(a.name)}</div><div class="label">${note(a)}</div></div>
+          ${this._updateButton(a)}</div></div>`,
+    });
+    return `<h2>Updates available</h2>${system}${list}`;
   }
 
   // A count that opens its tab
@@ -499,14 +610,14 @@ class TrueNASPanel extends HTMLElement {
         ${this._stat("storage", "Healthy pools", `${healthy} of ${inst.pool.length}`,
           healthy < inst.pool.length ? "needs attention" : "no faults", healthy < inst.pool.length ? "bad" : "")}
         ${this._stat("tasks", "Failed tasks", failed, `${busy} running · ${tasks.length} total`, failed ? "bad" : "")}
-        ${this._stat("services", "VMs running", `${vms} of ${inst.vm.length}`, `${inst.vm.length - vms} stopped`)}
+        ${this._stat("vms", "VMs running", `${vms} of ${inst.vm.length}`, `${inst.vm.length - vms} stopped`)}
         ${this._stat("services", "Services running", services,
           down ? `${down} expected but stopped` : "nothing unexpected", down ? "warn" : "")}
       </div>
       ${inst.alert.length ? `<h2>TrueNAS alerts</h2>${this._alerts(inst.alert)}` : ""}`;
   }
 
-  _system(inst) {
+  _host(inst) {
     const s = inst.system;
     const e = inst.entities;
     return `
@@ -591,34 +702,63 @@ class TrueNASPanel extends HTMLElement {
     return String(klass).replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2");
   }
 
-  _poolCard(pool, controls) {
-    const used = pool.total - pool.available;
-    return `<div class="card">
-      <div class="row"><div class="grow name">${esc(pool.name)}</div>
-        ${this._pill(pool.status, pool.healthy ? "good" : "bad")}</div>
-      ${this._meter(pool.usage)}
-      <div class="label">${bytes(used)} of ${bytes(pool.total)} used (${num(pool.usage, 0)} %) · ${bytes(pool.available)} free</div>
-      <div class="label">Last scrub: ${esc(pool.scrub_state)} ${pool.scrub_end ? `· ${when(pool.scrub_end)}` : ""}</div>
-      ${controls && pool.name !== "boot-pool"
-        ? `<div class="actions">${this._button("Scrub now", "pool", "scrub", pool.uid)}</div>`
-        : ""}
-    </div>`;
+  _pools(inst) {
+    const used = (p) => p.total - p.available;
+    const scrub = (p) => `${esc(p.scrub_state)} ${p.scrub_end ? `· ${when(p.scrub_end)}` : ""}`;
+    const status = (p) => this._pill(p.status, p.healthy ? "good" : "bad");
+    const button = (p) => (p.name === "boot-pool" ? "" : this._button("Scrub now", "pool", "scrub", p.uid));
+    const list = this._list(inst.pool, {
+      columns: [
+        ["Pool", (p) => `<span class="name">${esc(p.name)}</span>`],
+        ["Status", status],
+        ["Usage", (p) => `${this._meter(p.usage)}<span class="label">${num(p.usage, 0)} %</span>`],
+        ["Used", (p) => bytes(used(p)), true],
+        ["Free", (p) => bytes(p.available), true],
+        ["Total", (p) => bytes(p.total), true],
+        ["Last scrub", scrub],
+        ["", (p) => this._actions(button(p))],
+      ],
+      card: (p) => `<div class="card">
+        <div class="row"><div class="grow name">${esc(p.name)}</div>${status(p)}</div>
+        ${this._meter(p.usage)}
+        <div class="label">${bytes(used(p))} of ${bytes(p.total)} used (${num(p.usage, 0)} %) · ${bytes(p.available)} free</div>
+        <div class="label">Last scrub: ${scrub(p)}</div>
+        ${button(p) ? this._actions(button(p)) : ""}</div>`,
+    });
+    return `${list}
+      <h2>Breakdown</h2>
+      <div class="grid wide">${inst.pool
+        .filter((p) => inst.dataset.some((d) => d.pool === p.name))
+        .map((p) => `<div class="card sankey" data-sankey="${esc(p.name)}"></div>`)
+        .join("")}</div>
+      <h2>Free space</h2>
+      <div class="toolbar">${this._rangePicker()}</div>
+      <div class="grid">${inst.pool.map((p) => this._chart(p.name, [{ id: p.free_entity, label: "Free" }])).join("")}</div>`;
   }
 
   _shares(inst) {
     const shares = [...(inst.share || [])].sort((a, b) => a.name.localeCompare(b.name) || a.kind.localeCompare(b.kind));
-    if (!shares.length) return "";
-    return `<h2>Shares</h2><div class="grid">${shares
-      .map((s) => `<div class="card">
+    const where = (s) => `${esc(s.path)}${s.readonly ? " · read only" : ""}`;
+    const state = (s) => (s.enabled ? this._pill("On", "good") : this._pill("Turned off", "idle"));
+    const button = (s) => (s.enabled
+      ? this._button("Turn off", "share", "disable", `${s.kind}-${s.id}`, { danger: true })
+      : this._button("Turn on", "share", "enable", `${s.kind}-${s.id}`));
+    return this._list(shares, {
+      empty: "No shares.",
+      columns: [
+        ["Share", (s) => `<span class="name">${esc(s.name)}</span>${s.comment ? `<div class="label">${esc(s.comment)}</div>` : ""}`],
+        ["Type", (s) => esc(s.kind)],
+        ["Path", where],
+        ["State", state],
+        ["", (s) => this._actions(button(s))],
+      ],
+      card: (s) => `<div class="card">
         <div class="row"><div class="grow"><div class="name">${esc(s.name)}</div>
-          <div class="label">${esc(s.path)}${s.readonly ? " · read only" : ""}</div>
+          <div class="label">${where(s)}</div>
           ${s.comment ? `<div class="label">${esc(s.comment)}</div>` : ""}</div>
           ${this._pill(s.kind, s.enabled ? "good" : "idle")}</div>
-        <div class="actions">${s.enabled
-          ? this._button("Turn off", "share", "disable", `${s.kind}-${s.id}`, { danger: true })
-          : this._button("Turn on", "share", "enable", `${s.kind}-${s.id}`)}
-          ${s.enabled ? "" : this._pill("Turned off", "idle")}</div></div>`)
-      .join("")}</div>`;
+        ${this._actions(`${button(s)}${s.enabled ? "" : this._pill("Turned off", "idle")}`)}</div>`,
+    });
   }
 
   async _rollback(uid) {
@@ -651,20 +791,22 @@ class TrueNASPanel extends HTMLElement {
     this._dialog.showModal();
   }
 
+  _datasetButtons(d) {
+    return `<button class="act" data-graph="${esc(d.used_entity)}" data-title="${esc(d.name)} used"
+        ${d.used_entity ? "" : "disabled"}>Graph</button>
+      ${this._button("Snapshot", "dataset", "snapshot", d.uid)}`;
+  }
+
   _datasetCard(d, label) {
     return `<div class="card" data-match="${esc(d.name.toLowerCase())}">
-          <div class="name">${esc(label)}</div>
-          <div class="label">${bytes(d.used)} used · ${bytes(d.available)} available</div>
-          <div class="actions">
-            <button class="act" data-graph="${esc(d.used_entity)}" data-title="${esc(d.name)} used"
-              ${d.used_entity ? "" : "disabled"}>Graph</button>
-            ${this._button("Snapshot", "dataset", "snapshot", d.uid)}
-          </div></div>`;
+      <div class="name">${esc(label)}</div>
+      <div class="label">${bytes(d.used)} used · ${bytes(d.available)} available</div>
+      ${this._actions(this._datasetButtons(d))}</div>`;
   }
 
   // Datasets nested under their parents, by path. A parent that isn't monitored
   // still groups its children.
-  _datasetTree(inst) {
+  _datasetNodes(inst) {
     const root = { children: new Map() };
     const pools = new Set(inst.dataset.map((d) => d.pool));
     inst.dataset.forEach((d) => {
@@ -681,26 +823,68 @@ class TrueNASPanel extends HTMLElement {
       });
       node.dataset = d;
     });
-    return this._datasetLevel(root);
+    return root;
+  }
+
+  _sorted(node) {
+    return [...node.children.values()].sort(
+      (a, b) => Boolean(b.children.size) - Boolean(a.children.size) || a.name.localeCompare(b.name)
+    );
+  }
+
+  _inside(node) {
+    return [...node.children.values()].reduce((sum, c) => sum + (c.dataset ? 1 : 0) + this._inside(c), 0);
   }
 
   _datasetLevel(node) {
-    const items = [...node.children.values()].sort(
-      (a, b) => Boolean(b.children.size) - Boolean(a.children.size) || a.name.localeCompare(b.name)
-    );
-    const count = (n) => [...n.children.values()].reduce((sum, c) => sum + (c.dataset ? 1 : 0) + count(c), 0);
-    return `<div class="grid">${items
+    return `<div class="grid">${this._sorted(node)
       .map((n) => {
         if (!n.children.size) return this._datasetCard(n.dataset, n.name);
         const key = `ds:${n.id}`;
-        const total = count(n);
         return `<details class="card folder" data-group="${esc(key)}" ${this._open.has(key) ? "open" : ""}>
-          <summary>${esc(n.name)} <span class="label">${n.dataset ? `${bytes(n.dataset.used)} used · ` : ""}${total} inside</span></summary>
+          <summary>${esc(n.name)} <span class="label">${n.dataset ? `${bytes(n.dataset.used)} used · ` : ""}${this._inside(n)} inside</span></summary>
           ${n.dataset ? this._datasetCard(n.dataset, `${n.name} (all of it)`) : ""}
           ${this._datasetLevel(n)}
         </details>`;
       })
       .join("")}</div>`;
+  }
+
+  // The same tree as table rows; _filter hides the rows of closed folders
+  _datasetRows(node, parents = []) {
+    return this._sorted(node)
+      .map((n) => {
+        const d = n.dataset;
+        const folder = n.children.size > 0;
+        const key = `ds:${n.id}`;
+        const open = this._open.has(key);
+        const row = `<tr data-row="${esc(n.id)}" data-parents="${esc(JSON.stringify(parents))}">
+          <td><div class="row">${'<span class="indent"></span>'.repeat(parents.length)}${folder
+            ? `<button class="twisty" data-toggle="${esc(key)}" aria-expanded="${open}" aria-label="${esc(n.name)}">${open ? "▾" : "▸"}</button>`
+            : '<span class="indent"></span>'}<span class="${folder ? "name" : ""}">${esc(n.name)}</span>
+            ${folder ? `<span class="label">${this._inside(n)} inside</span>` : ""}</div></td>
+          <td class="num">${d ? bytes(d.used) : ""}</td>
+          <td class="num">${d ? bytes(d.available) : ""}</td>
+          <td>${d ? this._actions(this._datasetButtons(d)) : ""}</td></tr>`;
+        return row + (folder ? this._datasetRows(n, [...parents, n.id]) : "");
+      })
+      .join("");
+  }
+
+  _datasets(inst) {
+    const tree = this._datasetNodes(inst);
+    const view = this._media.matches
+      ? this._table(
+          `<th>Dataset</th><th class="num">Used</th><th class="num">Available</th><th></th>`,
+          this._datasetRows(tree)
+        )
+      : this._datasetLevel(tree);
+    return `${this._hass.user?.is_admin
+      ? `<p class="label">Choose which datasets are monitored with <b>Configure</b> on the
+          <a href="/config/integrations/integration/truenas" data-nav="/config/integrations/integration/truenas">TrueNAS integration</a>.</p>`
+      : ""}
+      <div class="toolbar"><input id="search" type="search" placeholder="Filter datasets" value="${esc(this._search)}"></div>
+      ${view}`;
   }
 
   _disks(inst) {
@@ -716,7 +900,48 @@ class TrueNASPanel extends HTMLElement {
         : `<div class="card banner">Can't reach Scrutiny. SMART results may be old or missing.</div>`;
     return `<div class="card banner ${bad ? "" : "good"}"><div class="big">${bad ? `${bad} disk${bad > 1 ? "s need" : " needs"} a look` : "All disks healthy"}</div></div>
       ${source}
-      <div class="grid">${disks.map((d) => this._diskCard(d, Boolean(inst.scrutiny))).join("")}</div>`;
+      ${this._diskList(disks, Boolean(inst.scrutiny))}`;
+  }
+
+  _diskHealth(d) {
+    const level = d.health?.level || "good";
+    return this._pill(level === "good" ? "Healthy" : level === "warn" ? "Check" : "Failing", level);
+  }
+
+  _diskGraph(d, label) {
+    return `<button class="act" data-graph="${esc(d.temperature_entity)}" data-title="${esc(d.name)} temperature"
+      ${d.temperature_entity ? "" : "disabled"}>${label}</button>`;
+  }
+
+  _diskList(disks, scrutiny) {
+    const smart = (d) => d.health?.smart;
+    const zfs = (d) => d.health?.zfs;
+    const show = (value, unit = "") => (value === undefined || value === null ? "—" : `${esc(value)}${unit}`);
+    const sectors = (d) => {
+      const m = smart(d);
+      if (!m) return "—";
+      if (m.media_errors !== undefined) return `${show(m.media_errors)} media`;
+      return m.reallocated === undefined ? "—" : `${show(m.reallocated)} / ${show(m.pending)} / ${show(m.uncorrectable)}`;
+    };
+    const stale = (d) => smart(d)?.checked && Date.now() - new Date(smart(d).checked) > 7 * 864e5;
+    const reasons = (d) => (d.health?.reasons || []).map((r) => `<div class="label ${d.health.level}">${esc(r)}</div>`).join("");
+    const columns = [
+      ["Disk", (d) => `<span class="name">${esc(d.name)}</span><div class="label">${esc(d.model)} · ${bytes(d.size)}</div>`],
+      ["Health", (d) => this._diskHealth(d) + reasons(d)],
+      ["Temp", (d) => this._temp(d.temperature), true],
+      ["Pool", (d) => show(zfs(d)?.pool)],
+      ["ZFS errors R/W/C", (d) => (zfs(d) ? `${zfs(d).read_errors} / ${zfs(d).write_errors} / ${zfs(d).checksum_errors}` : "—"), true],
+    ];
+    if (scrutiny) {
+      columns.push(
+        ["Bad sectors R/P/U", sectors, true],
+        ["Wear", (d) => show(smart(d)?.wear, " %"), true],
+        ["Powered on", (d) => (smart(d)?.power_on_hours ? `${num(smart(d).power_on_hours / 8766)} y` : "—"), true],
+        ["SMART checked", (d) => (smart(d)?.checked ? `<span class="${stale(d) ? "warn" : ""}">${when(smart(d).checked)}</span>` : "no results")],
+      );
+    }
+    columns.push(["", (d) => this._actions(this._diskGraph(d, "Graph"))]);
+    return this._list(disks, { columns, card: (d) => this._diskCard(d, scrutiny) });
   }
 
   _diskCard(d, scrutiny) {
@@ -741,35 +966,12 @@ class TrueNASPanel extends HTMLElement {
       <div class="row"><div class="grow"><div class="name">${esc(d.name)}</div>
         <div class="label">${esc(d.model)} · ${bytes(d.size)}</div></div>
         <div class="big">${this._temp(d.temperature)}</div></div>
-      <div class="actions">${this._pill(level === "good" ? "Healthy" : level === "warn" ? "Check" : "Failing", level === "good" ? "good" : level)}</div>
+      <div class="actions">${this._diskHealth(d)}</div>
       ${reasons.map((r) => `<div class="label ${level}">${esc(r)}</div>`).join("")}
       ${facts.join("")}
       ${scrutiny && !smart ? `<div class="label">Scrutiny has no results for this disk.</div>` : ""}
       ${stale ? `<div class="label warn">SMART results are over a week old.</div>` : ""}
-      <div class="actions"><button class="act" data-graph="${esc(d.temperature_entity)}" data-title="${esc(d.name)} temperature"
-        ${d.temperature_entity ? "" : "disabled"}>Temperature graph</button></div></div>`;
-  }
-
-  _storage(inst) {
-    return `
-      <h2>Pools</h2>
-      <div class="grid">${inst.pool.map((p) => this._poolCard(p, true)).join("")}</div>
-      <h2>Breakdown</h2>
-      <div class="grid wide">${inst.pool
-        .filter((p) => inst.dataset.some((d) => d.pool === p.name))
-        .map((p) => `<div class="card sankey" data-sankey="${esc(p.name)}"></div>`)
-        .join("")}</div>
-      <h2>Free space</h2>
-      <div class="toolbar">${this._rangePicker()}</div>
-      <div class="grid">${inst.pool.map((p) => this._chart(p.name, [{ id: p.free_entity, label: "Free" }])).join("")}</div>
-      ${this._shares(inst)}
-      <h2>Datasets</h2>
-      ${this._hass.user?.is_admin
-        ? `<p class="label">Choose which datasets are monitored with <b>Configure</b> on the
-            <a href="/config/integrations/integration/truenas" data-nav="/config/integrations/integration/truenas">TrueNAS integration</a>.</p>`
-        : ""}
-      <div class="toolbar"><input id="search" type="search" placeholder="Filter datasets" value="${esc(this._search)}"></div>
-      ${this._datasetTree(inst)}`;
+      ${this._actions(this._diskGraph(d, "Temperature graph"))}</div>`;
   }
 
   _apps(inst) {
@@ -778,61 +980,108 @@ class TrueNASPanel extends HTMLElement {
       (a, b) => this._hasUpdate(b) - this._hasUpdate(a) || a.name.localeCompare(b.name)
     );
     const updates = apps.filter((a) => this._hasUpdate(a)).length;
+    const state = (a) => this._pill(a.state,
+      a.state === "RUNNING" ? "good" : a.state === "CRASHED" ? "bad" : a.state === "STOPPED" ? "idle" : "warn");
+    const update = (a) => (this._hasUpdate(a) ? `<div class="label warn">Update: ${esc(this._updateText(a))}</div>` : "");
+    const buttons = (a) => {
+      const running = a.state === "RUNNING";
+      const portal = /^https?:\/\//.test(a.portal) ? a.portal : "";
+      return `${running || a.state === "CRASHED" || a.state === "DEPLOYING"
+          ? this._button("Stop", "app", "stop", a.uid, { danger: true })
+          : this._button("Start", "app", "start", a.uid)}
+        ${running || a.state === "CRASHED" ? this._button("Restart", "app", "restart", a.uid) : ""}
+        ${this._hasUpdate(a) ? this._updateButton(a) : ""}
+        ${a.custom_app ? "" : `<button class="act" data-rollback="${esc(a.uid)}">Roll back</button>`}
+        ${portal ? `<a href="${esc(portal)}" target="_blank" rel="noopener noreferrer"><button class="act">Open</button></a>` : ""}`;
+    };
+    const match = (a) => `class="${this._hasUpdate(a) ? "update" : ""}" data-match="${esc(a.name.toLowerCase())}"`;
     return `
       <div class="toolbar"><input id="search" type="search" placeholder="Filter ${apps.length} apps" value="${esc(this._search)}">
         ${updates ? this._pill(`${updates} update${updates > 1 ? "s" : ""}`, "warn") : ""}</div>
-      <div class="grid">${apps
-        .map((a) => {
-          const running = a.state === "RUNNING";
-          const tone = running ? "good" : a.state === "CRASHED" ? "bad" : a.state === "STOPPED" ? "idle" : "warn";
-          const portal = /^https?:\/\//.test(a.portal) ? a.portal : "";
-          return `<div class="card ${this._hasUpdate(a) ? "update" : ""}" data-match="${esc(a.name.toLowerCase())}">
-            <div class="row">${this._logo(a)}<div class="grow"><div class="name">${esc(a.name)}</div>
-              <div class="label">${esc(a.human_version)}</div>
-              ${this._hasUpdate(a) ? `<div class="label warn">Update: ${esc(this._updateText(a))}</div>` : ""}</div>${this._pill(a.state, tone)}</div>
-            <div class="actions">
-              ${running || a.state === "CRASHED" || a.state === "DEPLOYING"
-                ? this._button("Stop", "app", "stop", a.uid, { danger: true })
-                : this._button("Start", "app", "start", a.uid)}
-              ${running || a.state === "CRASHED" ? this._button("Restart", "app", "restart", a.uid) : ""}
-              ${this._hasUpdate(a) ? this._updateButton(a) : ""}
-              ${a.custom_app ? "" : `<button class="act" data-rollback="${esc(a.uid)}">Roll back</button>`}
-              ${portal ? `<a href="${esc(portal)}" target="_blank" rel="noopener noreferrer"><button class="act">Open</button></a>` : ""}
-            </div></div>`;
-        })
-        .join("") || `<div class="empty">No apps.</div>`}</div>`;
+      ${this._list(apps, {
+        empty: "No apps.",
+        attrs: match,
+        columns: [
+          ["App", (a) => `<div class="row">${this._logo(a)}<span class="name">${esc(a.name)}</span></div>`],
+          ["State", state],
+          ["Version", (a) => `${esc(a.human_version)}${update(a)}`],
+          ["", (a) => this._actions(buttons(a))],
+        ],
+        card: (a) => `<div class="card ${this._hasUpdate(a) ? "update" : ""}" data-match="${esc(a.name.toLowerCase())}">
+          <div class="row">${this._logo(a)}<div class="grow"><div class="name">${esc(a.name)}</div>
+            <div class="label">${esc(a.human_version)}</div>${update(a)}</div>${state(a)}</div>
+          ${this._actions(buttons(a))}</div>`,
+      })}`;
   }
 
   _tasks(inst) {
-    const group = (title, kind, items, label, detail, { abort = false } = {}) => {
-      if (!items.length) return "";
-      return `<h2>${title}</h2><div class="grid">${items
-        .map((t) => {
-          const state = t.state && t.state !== "unknown" ? t.state : "Not run";
-          const running = ["RUNNING", "WAITING"].includes(state);
-          const tone = ["SUCCESS", "FINISHED"].includes(state) ? "good"
-            : ["FAILED", "ERROR"].includes(state) ? "bad" : running ? "warn" : "idle";
-          return `<div class="card">
-            <div class="row"><div class="grow name">${esc(label(t))}</div>${this._pill(state, tone)}</div>
-            <div class="label">${esc(detail(t))}</div>
-            ${running && t.job_percent ? this._meter(t.job_percent).replace(/ class="(bad|warn)"/, "") : ""}
-            <div class="actions">${running && abort
-              ? this._button("Abort", kind, "abort", t.uid, { danger: true })
-              : this._button("Run now", kind, "run", t.uid, { disabled: running || (kind === "cronjob" && !t.enabled) })}
-              ${t.enabled ? "" : this._pill("Schedule disabled", "idle")}</div></div>`;
-        })
-        .join("")}</div>`;
-    };
-    const finished = (t) => `Last finished ${when(t.time_finished)}`;
-    return (
-      group("Cron jobs", "cronjob", inst.cronjob || [], (t) => t.name,
-        (t) => `${t.schedule} · ${t.time_finished ? `last finished ${when(t.time_finished)}` : "no run since TrueNAS restarted"}`) +
-      group("Cloud sync", "cloudsync", inst.cloudsync, (t) => t.description, finished, { abort: true }) +
-      group("Rsync", "rsynctask", inst.rsynctask, (t) => t.name, finished, { abort: true }) +
-      group("Replication", "replication", inst.replication, (t) => t.name, finished) +
-      group("Snapshot tasks", "snapshottask", inst.snapshottask, (t) => t.dataset, (t) => `Last run ${when(t.datetime)}`) ||
-      `<div class="empty">No tasks.</div>`
-    );
+    const failed = (t) => ["FAILED", "ERROR"].includes(t.state);
+    const last = (t) => (t.time_finished ? when(t.time_finished) : "never");
+    const groups = [
+      { title: "Cron jobs", kind: "cronjob", items: inst.cronjob || [], label: (t) => t.name, schedule: (t) => t.schedule,
+        last: (t) => (t.time_finished ? when(t.time_finished) : "not since TrueNAS restarted") },
+      { title: "Cloud sync", kind: "cloudsync", items: inst.cloudsync, label: (t) => t.description, last, abort: true },
+      { title: "Rsync", kind: "rsynctask", items: inst.rsynctask, label: (t) => t.name, last, abort: true },
+      { title: "Replication", kind: "replication", items: inst.replication, label: (t) => t.name, last },
+      { title: "Snapshot tasks", kind: "snapshottask", items: inst.snapshottask, label: (t) => t.dataset, last: (t) => when(t.datetime) },
+    ].filter((g) => g.items.length);
+    // Groups and tasks with a failure come first
+    groups.sort((a, b) => b.items.some(failed) - a.items.some(failed));
+
+    return groups
+      .map(({ title, kind, items, label, schedule, last: finished, abort }) => {
+        const state = (t) => (t.state && t.state !== "unknown" ? t.state : "Not run");
+        const running = (t) => ["RUNNING", "WAITING"].includes(state(t));
+        const pill = (t) => this._pill(state(t), ["SUCCESS", "FINISHED"].includes(state(t)) ? "good"
+          : failed(t) ? "bad" : running(t) ? "warn" : "idle");
+        const progress = (t) => (running(t) && t.job_percent
+          ? this._meter(t.job_percent).replace(/ class="(bad|warn)"/, "")
+          : "");
+        const buttons = (t) => (running(t) && abort
+          ? this._button("Abort", kind, "abort", t.uid, { danger: true })
+          : this._button("Run now", kind, "run", t.uid, { disabled: running(t) || (kind === "cronjob" && !t.enabled) }));
+        const off = (t) => (t.enabled ? "" : this._pill("Schedule disabled", "idle"));
+        const columns = [
+          ["Task", (t) => `<span class="name">${esc(label(t))}</span> ${off(t)}`],
+          ["State", (t) => pill(t) + progress(t)],
+          ["Schedule", (t) => (schedule ? esc(schedule(t)) : "—")],
+          ["Last run", (t) => esc(finished(t))],
+          ["", (t) => this._actions(buttons(t))],
+        ];
+        const sorted = [...items].sort((a, b) => failed(b) - failed(a));
+        return `<h2>${title}</h2>${this._list(sorted, {
+          columns,
+          card: (t) => `<div class="card">
+            <div class="row"><div class="grow name">${esc(label(t))}</div>${pill(t)}</div>
+            <div class="label">${schedule ? `${esc(schedule(t))} · ` : ""}Last run: ${esc(finished(t))}</div>
+            ${progress(t)}
+            ${this._actions(`${buttons(t)}${off(t)}`)}</div>`,
+        })}`;
+      })
+      .map((group) => `<section class="tasks">${group}</section>`)
+      .join("") || `<div class="empty">No tasks.</div>`;
+  }
+
+  _vms(inst) {
+    const size = (v) => `${esc(v.cpu)} vCPU · ${esc(v.memory)} GiB`;
+    const state = (v) => this._pill(v.status, v.running ? "good" : "idle");
+    const buttons = (v) => (v.running
+      ? this._button("Stop", "vm", "stop", v.uid, { danger: true }) + this._button("Restart", "vm", "restart", v.uid, { danger: true })
+      : this._button("Start", "vm", "start", v.uid));
+    return this._list(inst.vm, {
+      empty: "No virtual machines.",
+      columns: [
+        ["VM", (v) => `<span class="name">${esc(v.name)}</span>`],
+        ["State", state],
+        ["Size", size],
+        ["Autostart", (v) => (v.autostart ? "Yes" : "No")],
+        ["", (v) => this._actions(buttons(v))],
+      ],
+      card: (v) => `<div class="card">
+        <div class="row"><div class="grow"><div class="name">${esc(v.name)}</div>
+          <div class="label">${size(v)}${v.autostart ? " · autostart" : ""}</div></div>${state(v)}</div>
+        ${this._actions(buttons(v))}</div>`,
+    });
   }
 
   _services(inst) {
@@ -840,27 +1089,24 @@ class TrueNASPanel extends HTMLElement {
     const services = inst.service
       .filter((s) => s.running || (s.enable && !s.ignored))
       .sort((a, b) => a.service.localeCompare(b.service));
-    return `
-      <h2>Virtual machines</h2>
-      <div class="grid">${inst.vm
-        .map((v) => `<div class="card">
-          <div class="row"><div class="grow"><div class="name">${esc(v.name)}</div>
-            <div class="label">${esc(v.cpu)} vCPU · ${esc(v.memory)} GiB${v.autostart ? " · autostart" : ""}</div></div>
-            ${this._pill(v.status, v.running ? "good" : "idle")}</div>
-          <div class="actions">${v.running
-            ? this._button("Stop", "vm", "stop", v.uid, { danger: true }) + this._button("Restart", "vm", "restart", v.uid, { danger: true })
-            : this._button("Start", "vm", "start", v.uid)}</div></div>`)
-        .join("") || `<div class="empty">No virtual machines.</div>`}</div>
-      <h2>Services</h2>
-      <div class="grid">${services
-        .map((s) => `<div class="card">
-          <div class="row"><div class="grow"><div class="name">${esc(s.service)}</div>
-            <div class="label">${s.ignored ? "Off on purpose is fine" : s.enable ? "Starts at boot" : "Manual start"}</div></div>
-            ${this._pill(s.state, s.running ? "good" : "idle")}</div>
-          <div class="actions">${s.running
-            ? this._button("Stop", "service", "stop", s.uid, { danger: true }) + this._button("Restart", "service", "restart", s.uid)
-            : this._button("Start", "service", "start", s.uid)}</div></div>`)
-        .join("")}</div>`;
+    const note = (s) => (s.ignored ? "Off on purpose is fine" : s.enable ? "Starts at boot" : "Manual start");
+    const state = (s) => this._pill(s.state, s.running ? "good" : "idle");
+    const buttons = (s) => (s.running
+      ? this._button("Stop", "service", "stop", s.uid, { danger: true }) + this._button("Restart", "service", "restart", s.uid)
+      : this._button("Start", "service", "start", s.uid));
+    return this._list(services, {
+      empty: "No services.",
+      columns: [
+        ["Service", (s) => `<span class="name">${esc(s.service)}</span>`],
+        ["State", state],
+        ["Startup", note],
+        ["", (s) => this._actions(buttons(s))],
+      ],
+      card: (s) => `<div class="card">
+        <div class="row"><div class="grow"><div class="name">${esc(s.service)}</div>
+          <div class="label">${note(s)}</div></div>${state(s)}</div>
+        ${this._actions(buttons(s))}</div>`,
+    });
   }
 
   _filter() {
@@ -872,6 +1118,25 @@ class TrueNASPanel extends HTMLElement {
       const match = Boolean(el.querySelector("[data-match]:not([hidden])"));
       el.hidden = !match;
       el.open = q ? match : this._open.has(el.dataset.group);
+    });
+
+    // Dataset table: a search shows matches and their folders
+    const rows = [...this._main.querySelectorAll("tr[data-row]")];
+    const found = new Set();
+    rows.filter((r) => q && r.dataset.row.toLowerCase().includes(q)).forEach((r) => {
+      found.add(r.dataset.row);
+      JSON.parse(r.dataset.parents).forEach((p) => found.add(p));
+    });
+    rows.forEach((r) => {
+      const twisty = r.querySelector(".twisty");
+      if (twisty) {
+        const open = q ? found.has(r.dataset.row) : this._open.has(twisty.dataset.toggle);
+        twisty.textContent = open ? "▾" : "▸";
+        twisty.setAttribute("aria-expanded", String(open));
+      }
+      r.hidden = q
+        ? !found.has(r.dataset.row)
+        : !JSON.parse(r.dataset.parents).every((p) => this._open.has(`ds:${p}`));
     });
   }
 
@@ -1110,11 +1375,13 @@ class TrueNASPanel extends HTMLElement {
       history.pushState(null, "", d.nav);
       window.dispatchEvent(new CustomEvent("location-changed"));
     } else if (d.tab) {
-      this._tab = d.tab;
+      this._go(d.tab);
       this._search = "";
-      localStorage.setItem("truenas.tab", d.tab);
       this._render();
       this.scrollTop = 0;
+    } else if (d.toggle) {
+      this._open[this._open.has(d.toggle) ? "delete" : "add"](d.toggle);
+      this._render();
     } else if (d.range) {
       this._range = d.range;
       localStorage.setItem("truenas.range", d.range);
