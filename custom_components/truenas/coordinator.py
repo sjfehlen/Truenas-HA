@@ -60,6 +60,7 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
             "snapshottask": {},
             "app": {},
             "alert": {},
+            "share": {},
         }
         # Data paths whose latest query succeeded; only these can show orphans
         self.loaded: set[str] = set()
@@ -107,6 +108,7 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
             self.get_snapshottask,
             self.get_app,
             self.get_alerts,
+            self.get_shares,
         ]
 
         for job in jobs:
@@ -165,6 +167,34 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
             for alert in source
             if not alert.get("dismissed")
         }
+
+    # ---------------------------
+    #   get_shares
+    # ---------------------------
+    def get_shares(self) -> None:
+        """Get SMB and NFS shares (listed in the panel)."""
+        shares = {}
+        for kind, method in (("SMB", "sharing.smb.query"), ("NFS", "sharing.nfs.query")):
+            source = self.api.query(method)
+            if not isinstance(source, list):
+                # Keep what we had, for example without permission for this kind
+                shares |= {
+                    k: v for k, v in self.ds["share"].items() if v["kind"] == kind
+                }
+                continue
+
+            for share in source:
+                path = share.get("path", "")
+                shares[f"{kind}-{share.get('id')}"] = {
+                    "kind": kind,
+                    "name": share.get("name") or path.rsplit("/", 1)[-1],
+                    "path": path,
+                    "enabled": bool(share.get("enabled", True)),
+                    "readonly": bool(share.get("readonly", share.get("ro", False))),
+                    "comment": share.get("comment", ""),
+                }
+
+        self.ds["share"] = shares
 
     # ---------------------------
     #   get_systeminfo

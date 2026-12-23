@@ -33,6 +33,11 @@ DEFAULT_USERNAME = "admin"
 DEFAULT_DEVICE_NAME = "TrueNAS"
 DEFAULT_SSL_VERIFY = False
 
+# Option: notify services told about new problems
+CONF_NOTIFY = "notify"
+# Seconds TrueNAS has to be unreachable before that is worth a message
+OFFLINE_DELAY = 300
+
 # Option: only admins can open the panel
 CONF_ADMIN_ONLY = "admin_only"
 # Options: datasets to monitor (none picked means all) and their children

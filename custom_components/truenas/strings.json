@@ -61,13 +61,15 @@
                     "admin_only": "Admins only",
                     "datasets": "Datasets to monitor",
                     "dataset_children": "Include child datasets",
-                    "ignored_services": "Services that are off on purpose"
+                    "ignored_services": "Services that are off on purpose",
+                    "notify": "Send problems to"
                 },
                 "data_description": {
                     "admin_only": "When off, everyone can open the TrueNAS panel and use its controls. NAS reboot and shutdown stay admin only.",
                     "datasets": "Leave empty to monitor all of them. Others are disabled, not deleted.",
                     "dataset_children": "Also monitor everything inside the datasets you pick, including new ones.",
-                    "ignored_services": "These are never reported as a problem, and are hidden while stopped."
+                    "ignored_services": "These are never reported as a problem, and are hidden while stopped.",
+                    "notify": "Get a push when a pool degrades, a task fails, an app crashes, a service stops, TrueNAS raises a serious alert or it can't be reached."
                 }
             }
         }

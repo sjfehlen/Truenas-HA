@@ -64,7 +64,19 @@ def _call(api, method: str, params: list):
     return result
 
 
-def run_action(coordinator, kind: str, action: str, uid: str | None) -> None:
+def rollback_versions(coordinator, uid: str) -> list[str]:
+    """Versions an app can be rolled back to. Blocking."""
+    if uid not in coordinator.ds["app"]:
+        raise HomeAssistantError("That app no longer exists on TrueNAS")
+    result = _call(coordinator.api, "app.rollback_versions", [uid])
+    if not isinstance(result, list):
+        raise HomeAssistantError("TrueNAS did not list any versions")
+    return result
+
+
+def run_action(
+    coordinator, kind: str, action: str, uid: str | None, version: str | None = None
+) -> None:
     """Run one action. Blocking: call from an executor thread.
 
     Jobs that fail within a few seconds are reported; longer ones keep running.
@@ -82,7 +94,11 @@ def run_action(coordinator, kind: str, action: str, uid: str | None) -> None:
             _call(coordinator.api, "alert.dismiss", [alert_id])
         return
 
-    if (kind, action) not in ACTIONS:
+    rollback = (kind, action) == ("app", "rollback")
+    if rollback and not version:
+        raise HomeAssistantError("Pick a version to roll back to")
+
+    if not rollback and (kind, action) not in ACTIONS:
         raise HomeAssistantError(f"Unknown action {kind}.{action}")
 
     item = {}
@@ -94,8 +110,14 @@ def run_action(coordinator, kind: str, action: str, uid: str | None) -> None:
         if item is None:
             raise HomeAssistantError(f"That {kind} no longer exists on TrueNAS")
 
-    method, params = ACTIONS[(kind, action)]
-    result = _call(coordinator.api, method, params(item))
+    if rollback:
+        # Version only: rolling back the snapshot would discard newer app data
+        method = "app.rollback"
+        args = [item["id"], {"app_version": version, "rollback_snapshot": False}]
+    else:
+        method, params = ACTIONS[(kind, action)]
+        args = params(item)
+    result = _call(coordinator.api, method, args)
 
     # A job method returns the job id
     if not isinstance(result, int) or isinstance(result, bool) or kind == "system":

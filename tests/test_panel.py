@@ -257,3 +257,47 @@ async def test_skipped_system_update(hass, nas, hass_ws_client):
     entity = next(s.entity_id for s in hass.states.async_all("update") if s.attributes.get("latest_version") == "99.0")
     await hass.services.async_call("update", "skip", {"entity_id": entity}, blocking=True)
     assert (await system(2))["update_skipped"]
+
+
+async def test_rollback_and_shares(hass, nas, hass_ws_client):
+    entry, _ = await setup(hass)
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "truenas/subscribe"})
+    await client.receive_json()
+    shares = (await client.receive_json())["event"]["instances"][0]["share"]
+    assert {(s["kind"], s["name"], s["readonly"]) for s in shares} == {("SMB", "media", False), ("NFS", "backup", True)}
+
+    async def call(msg):
+        await client.send_json(msg)
+        while (reply := await client.receive_json())["type"] != "result":
+            pass
+        return reply
+
+    base = {"entry_id": entry.entry_id, "uid": "mealie"}
+    reply = await call({"id": 2, "type": "truenas/rollback_versions", **base})
+    assert reply["result"]["versions"] == ["0.9"]
+    action = {"type": "truenas/action", "kind": "app", "action": "rollback", **base}
+    assert not (await call({"id": 3, **action}))["success"]
+    assert (await call({"id": 4, "version": "0.9", **action}))["success"]
+    assert ("app.rollback", ["mealie", {"app_version": "0.9", "rollback_snapshot": False}]) in nas.calls
+
+
+async def test_notifications_and_summary_sensors(hass, nas):
+    sent = []
+
+    async def record(call):
+        sent.append((call.data["message"], call.data["data"]["tag"].rsplit("_", 1)[-1]))
+
+    hass.services.async_register("notify", "mobile_app_phone", record)
+    entry, coordinator = await setup(hass)
+    assert hass.states.get("sensor.truenas_problems").state == "1"
+    assert hass.states.get("sensor.truenas_apps_running").state == "1"
+
+    hass.config_entries.async_update_entry(entry, options={"notify": ["mobile_app_phone"]})
+    await refresh(hass, coordinator, 3)
+    assert sent == [("boot-pool degraded", "alert:u1")]
+
+    nas.data["alert.list"] = []
+    await refresh(hass, coordinator, 2)
+    assert sent[1:] == [("clear_notification", "alert:u1")]
+    assert hass.states.get("sensor.truenas_problems").state == "0"

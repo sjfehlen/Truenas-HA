@@ -18,6 +18,7 @@ from .const import (
 from .coordinator import TrueNASCoordinator
 from .datasets import async_apply_selection
 from .hooks import async_register_webhook
+from .notifier import ProblemNotifier
 from .panel import async_register_panel, async_register_static, async_remove_panel
 from .panel_api import async_register_websocket
 
@@ -47,9 +48,14 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     async_apply_selection(hass, coordinator)
     await hass.config_entries.async_forward_entry_setups(config_entry, PLATFORMS)
 
+    notifier = ProblemNotifier(hass, coordinator)
+    await notifier.async_load()
+    config_entry.async_on_unload(notifier.async_stop)
+
     @callback
     def _refreshed() -> None:
         coordinator.orphans.async_check()
+        notifier.async_check()
         async_dispatcher_send(hass, SIGNAL_UPDATED)
 
     config_entry.async_on_unload(coordinator.async_add_listener(_refreshed))
@@ -60,6 +66,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     )
     await async_register_panel(hass, admin_only)
     async_dispatcher_send(hass, SIGNAL_UPDATED)
+    notifier.async_check()
     return True
 
 

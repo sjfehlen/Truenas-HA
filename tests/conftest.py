@@ -28,6 +28,10 @@ DATA = {
     "alert.list": [{"uuid": "u1", "level": "CRITICAL", "formatted": "boot-pool degraded", "dismissed": False}],
     "update.status": {"code": "NORMAL", "status": {}},
     "reporting.netdata_get_data": [],
+    "sharing.smb.query": [{"id": 1, "name": "media", "path": "/mnt/tank/media", "enabled": True}],
+    "sharing.nfs.query": [{"id": 1, "path": "/mnt/tank/backup", "ro": True}],
+    "app.rollback_versions": ["0.9"],
+    "app.rollback": None,
 }
 
 

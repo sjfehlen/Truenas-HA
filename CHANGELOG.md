@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.8.0] - 2026-12-23
+
+### Added
+- **Roll back** on each catalog app returns it to an earlier version. Data is not rolled back.
+- SMB and NFS shares on the Storage tab.
+- A **Send problems to** setting under Configure pushes new problems to your phone, and
+  clears them when they are fixed.
+- Sensors for widgets: problems, updates, apps running, and each pool's usage.
+
 ## [2.7.0] - 2026-12-23
 
 ### Changed

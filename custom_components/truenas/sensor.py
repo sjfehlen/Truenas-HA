@@ -8,16 +8,22 @@ from decimal import Decimal
 
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import slugify
 from homeassistant.helpers.typing import StateType
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .const import DOMAIN
 from .coordinator import TrueNASCoordinator
 from .entity import TrueNASEntity, async_add_entities
 from .sensor_types import (
     SENSOR_SERVICES,
     SENSOR_TYPES,
 )
+from .problems import find_problems, pending_updates
 
 _LOGGER = getLogger(__name__)
 
@@ -39,6 +45,82 @@ async def async_setup_entry(
         "TrueNASDatasetSensor": TrueNASDatasetSensor,
     }
     await async_add_entities(hass, config_entry, dispatcher)
+    coordinator = hass.data[DOMAIN][config_entry.entry_id]
+    _async_add_entities(
+        [
+            TrueNASProblemsSensor(coordinator),
+            TrueNASUpdatesSensor(coordinator),
+            TrueNASAppsSensor(coordinator),
+        ]
+    )
+
+
+# ---------------------------
+#   Summaries, for widgets and dashboards
+# ---------------------------
+class TrueNASSummarySensor(CoordinatorEntity[TrueNASCoordinator], SensorEntity):
+    """A count about the whole NAS."""
+
+    _attr_has_entity_name = False
+    key: str
+    label: str
+
+    def __init__(self, coordinator: TrueNASCoordinator) -> None:
+        super().__init__(coordinator)
+        inst = coordinator.config_entry.data[CONF_NAME]
+        self._attr_unique_id = f"{inst.lower()}-summary_{self.key}"
+        self._attr_name = f"{inst} {self.label}"
+        self.entity_id = f"sensor.{slugify(inst)}_{self.key}"
+        host = coordinator.data["system_info"]["hostname"]
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, f"{inst}_{host}")})
+
+
+class TrueNASProblemsSensor(TrueNASSummarySensor):
+    """Number of things that need attention."""
+
+    key = "problems"
+    label = "problems"
+    _attr_icon = "mdi:alert-circle-outline"
+
+    @property
+    def native_value(self) -> int:
+        return len(find_problems(self.coordinator))
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        return {"problems": list(find_problems(self.coordinator).values())}
+
+
+class TrueNASUpdatesSensor(TrueNASSummarySensor):
+    """Number of pending updates."""
+
+    key = "updates"
+    label = "updates"
+    _attr_icon = "mdi:package-up"
+
+    @property
+    def native_value(self) -> int:
+        return len(pending_updates(self.hass, self.coordinator))
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        return {"updates": pending_updates(self.hass, self.coordinator)}
+
+
+class TrueNASAppsSensor(TrueNASSummarySensor):
+    """Number of running apps."""
+
+    key = "apps_running"
+    label = "apps running"
+    _attr_icon = "mdi:apps"
+
+    @property
+    def native_value(self) -> int:
+        return sum(a["state"] == "RUNNING" for a in self.coordinator.data["app"].values())
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        return {"total": len(self.coordinator.data["app"])}
 
 
 # ---------------------------

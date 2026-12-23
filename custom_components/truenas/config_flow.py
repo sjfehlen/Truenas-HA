@@ -32,6 +32,7 @@ from .const import (
     CONF_DATASET_CHILDREN,
     CONF_DATASETS,
     CONF_IGNORED_SERVICES,
+    CONF_NOTIFY,
     DEFAULT_DEVICE_NAME,
     DEFAULT_HOST,
     DEFAULT_SSL_VERIFY,
@@ -212,6 +213,13 @@ class TrueNASOptionsFlow(OptionsFlowWithReload):
                 item["service"] for item in coordinator.ds["service"].values()
             )
 
+        notify = options.get(CONF_NOTIFY, [])
+        targets = set(notify) | {
+            name
+            for name in self.hass.services.async_services_for_domain("notify")
+            if name.startswith("mobile_app_")
+        }
+
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
@@ -237,6 +245,16 @@ class TrueNASOptionsFlow(OptionsFlowWithReload):
                         SelectSelectorConfig(
                             options=sorted(services),
                             multiple=True,
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                    vol.Optional(
+                        CONF_NOTIFY, description={"suggested_value": notify}
+                    ): SelectSelector(
+                        SelectSelectorConfig(
+                            options=sorted(targets),
+                            multiple=True,
+                            custom_value=True,
                             mode=SelectSelectorMode.DROPDOWN,
                         )
                     ),

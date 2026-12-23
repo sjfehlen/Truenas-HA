@@ -6,7 +6,14 @@ This is an updated version of the TrueNAS integration for Home Assistant, compat
 
 The sidebar gets a **TrueNAS** entry (admins only unless you turn that off under the
 integration's **Configure** button): host status and alerts, pool, disk and
-dataset storage with graphs, apps, tasks, services and VMs.
+dataset storage with graphs, apps, tasks, services and VMs. Catalog apps can be rolled back to an earlier version
+(the app version only, not its data), and SMB and NFS shares are listed on Storage.
+
+### Phone notifications and widgets
+
+Pick devices under **Configure > Send problems to** to get a push for new problems.
+For home screen widgets, use the Home Assistant app with the `problems`, `updates`,
+`apps running` and pool `usage` sensors.
 
 ### Alert webhook
 

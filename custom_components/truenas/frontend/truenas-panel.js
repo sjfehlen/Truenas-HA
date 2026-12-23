@@ -601,6 +601,49 @@ class TrueNASPanel extends HTMLElement {
     </div>`;
   }
 
+  _shares(inst) {
+    const shares = [...(inst.share || [])].sort((a, b) => a.name.localeCompare(b.name) || a.kind.localeCompare(b.kind));
+    if (!shares.length) return "";
+    return `<h2>Shares</h2><div class="grid">${shares
+      .map((s) => `<div class="card">
+        <div class="row"><div class="grow"><div class="name">${esc(s.name)}</div>
+          <div class="label">${esc(s.path)}${s.readonly ? " · read only" : ""}</div>
+          ${s.comment ? `<div class="label">${esc(s.comment)}</div>` : ""}</div>
+          ${this._pill(s.kind, s.enabled ? "good" : "idle")}</div>
+        ${s.enabled ? "" : `<div class="label">Turned off</div>`}</div>`)
+      .join("")}</div>`;
+  }
+
+  async _rollback(uid) {
+    const inst = this._inst;
+    const app = inst.app.find((a) => a.uid === uid);
+    if (!app) return;
+    let versions;
+    try {
+      ({ versions } = await this._hass.callWS({ type: "truenas/rollback_versions", entry_id: inst.entry_id, uid }));
+    } catch (err) {
+      this._notify(`${app.name}: ${err?.message || err}`);
+      return;
+    }
+    if (!versions.length) {
+      this._notify(`${app.name} has no earlier version to go back to`);
+      return;
+    }
+    versions = [...versions].sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+    this._dialog.innerHTML = `<h3>Roll back ${esc(app.name)}?</h3>
+      <p>Changes the app's version only. Its data stays as it is now, and an older version may not be able to read it.</p>
+      <label>Version <select>${versions.map((v) => `<option>${esc(v)}</option>`).join("")}</select></label>
+      <div class="actions"><button class="act" data-close>Cancel</button>
+        <button class="act solid danger" id="ok">Roll back</button></div>`;
+    this._dialog.querySelector("#ok").onclick = (ev) => {
+      ev.stopPropagation();
+      const version = this._dialog.querySelector("select").value;
+      this._dialog.close();
+      this._run(inst.entry_id, "app", "rollback", uid, app.name, version);
+    };
+    this._dialog.showModal();
+  }
+
   _datasetCard(d, label) {
     return `<div class="card" data-match="${esc(d.name.toLowerCase())}">
           <div class="name">${esc(label)}</div>
@@ -674,6 +717,7 @@ class TrueNASPanel extends HTMLElement {
           <div class="actions"><button class="act" data-graph="${esc(d.temperature_entity)}" data-title="${esc(d.name)} temperature"
             ${d.temperature_entity ? "" : "disabled"}>Graph</button></div></div>`)
         .join("")}</div>
+      ${this._shares(inst)}
       <h2>Datasets</h2>
       ${this._hass.user?.is_admin
         ? `<p class="label">Choose which datasets are monitored with <b>Configure</b> on the
@@ -707,6 +751,7 @@ class TrueNASPanel extends HTMLElement {
                 : this._button("Start", "app", "start", a.uid)}
               ${running || a.state === "CRASHED" ? this._button("Restart", "app", "restart", a.uid) : ""}
               ${this._hasUpdate(a) ? this._updateButton(a) : ""}
+              ${a.custom_app ? "" : `<button class="act" data-rollback="${esc(a.uid)}">Roll back</button>`}
               ${portal ? `<a href="${esc(portal)}" target="_blank" rel="noopener noreferrer"><button class="act">Open</button></a>` : ""}
             </div></div>`;
         })
@@ -1032,6 +1077,8 @@ class TrueNASPanel extends HTMLElement {
       this._showGraph(d.graph, d.title);
     } else if (d.close !== undefined) {
       this._dialog.close();
+    } else if (d.rollback !== undefined) {
+      this._rollback(d.rollback);
     } else if (d.kind) {
       this._confirm(d.kind, d.action, d.uid);
     }
@@ -1084,7 +1131,7 @@ class TrueNASPanel extends HTMLElement {
     this._dialog.showModal();
   }
 
-  async _run(entryId, kind, action, uid, name) {
+  async _run(entryId, kind, action, uid, name, version) {
     const key = `${kind}.${uid ?? ""}`;
     this._busy.add(key);
     this._render();
@@ -1095,6 +1142,7 @@ class TrueNASPanel extends HTMLElement {
         kind,
         action,
         ...(uid ? { uid } : {}),
+        ...(version ? { version } : {}),
       });
       this._notify(`${name}: ${action} sent to TrueNAS`);
     } catch (err) {

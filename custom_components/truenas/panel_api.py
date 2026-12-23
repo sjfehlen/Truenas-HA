@@ -14,12 +14,13 @@ from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
-from .actions import run_action
+from .actions import rollback_versions, run_action
 from .cleanup import PLATFORM_TYPES
 from .const import CONF_IGNORED_SERVICES, DOMAIN, SIGNAL_UPDATED
 from .datasets import is_monitored
 from .entity import build_unique_id
 from .hooks import async_webhook_url
+from .problems import system_update_skipped
 
 # data path -> {field in the payload: (platform, description key)}
 ITEM_ENTITIES = {
@@ -91,13 +92,7 @@ def build_instance(
     payload["system"].pop("system_serial", None)
 
     # A version skipped in Home Assistant is not counted as a pending update
-    update_entity = entity_id("update", "system_update")
-    state = hass.states.get(update_entity) if update_entity else None
-    skipped = state.attributes.get("skipped_version") if state else None
-    payload["system"]["update_skipped"] = bool(
-        payload["system"].get("update_available")
-        and skipped == payload["system"].get("update_version")
-    )
+    payload["system"]["update_skipped"] = system_update_skipped(hass, coordinator)
 
     for path, data in list(coordinator.ds.items()):
         if path == "system_info":
@@ -163,6 +158,7 @@ def ws_subscribe(hass, connection, msg) -> None:
         vol.Required("kind"): str,
         vol.Required("action"): str,
         vol.Optional("uid"): str,
+        vol.Optional("version"): str,
     }
 )
 @websocket_api.async_response
@@ -180,7 +176,12 @@ async def ws_action(hass, connection, msg) -> None:
 
     try:
         await hass.async_add_executor_job(
-            run_action, coordinator, msg["kind"], msg["action"], msg.get("uid")
+            run_action,
+            coordinator,
+            msg["kind"],
+            msg["action"],
+            msg.get("uid"),
+            msg.get("version"),
         )
     except HomeAssistantError as err:
         connection.send_error(msg["id"], "action_failed", str(err))
@@ -190,8 +191,36 @@ async def ws_action(hass, connection, msg) -> None:
     await coordinator.async_request_refresh()
 
 
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/rollback_versions",
+        vol.Required("entry_id"): str,
+        vol.Required("uid"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_rollback_versions(hass, connection, msg) -> None:
+    """List the versions an app can go back to."""
+    _check_access(hass, connection)
+    coordinator = hass.data.get(DOMAIN, {}).get(msg["entry_id"])
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "TrueNAS is not loaded")
+        return
+
+    try:
+        versions = await hass.async_add_executor_job(
+            rollback_versions, coordinator, msg["uid"]
+        )
+    except HomeAssistantError as err:
+        connection.send_error(msg["id"], "action_failed", str(err))
+        return
+
+    connection.send_result(msg["id"], {"versions": versions})
+
+
 @callback
 def async_register_websocket(hass: HomeAssistant) -> None:
     """Register the panel's websocket commands."""
     websocket_api.async_register_command(hass, ws_subscribe)
     websocket_api.async_register_command(hass, ws_action)
+    websocket_api.async_register_command(hass, ws_rollback_versions)
