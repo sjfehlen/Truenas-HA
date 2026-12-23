@@ -1,0 +1,135 @@
+"""Panel feed, live entity rebuild, cleanup, actions and webhook."""
+
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_capture_events
+
+from homeassistant.components.repairs import DOMAIN as REPAIRS
+from homeassistant.helpers import entity_registry as er, issue_registry as ir
+from homeassistant.setup import async_setup_component
+
+from custom_components.truenas.const import DOMAIN, ORPHAN_REFRESHES
+
+
+async def setup(hass):
+    await async_setup_component(hass, "http", {})
+    await async_setup_component(hass, REPAIRS, {})
+    entry = MockConfigEntry(
+        domain=DOMAIN, data={"name": "TrueNAS", "host": "nas", "api_key": "k", "verify_ssl": False}
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry, hass.data[DOMAIN][entry.entry_id]
+
+
+async def refresh(hass, coordinator, times=1):
+    for _ in range(times):
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+
+async def test_entities_appear_and_disappear(hass, nas):
+    _, coordinator = await setup(hass)
+    assert hass.states.get("binary_sensor.truenas_apps_mealie").state == "on"
+
+    nas.data["app.query"].append({**nas.data["app.query"][0], "id": "new", "name": "new"})
+    await refresh(hass, coordinator, 2)
+    assert hass.states.get("binary_sensor.truenas_apps_new").state == "on"
+    assert hass.states.get("update.truenas_apps_new")
+
+    nas.data["app.query"].pop()
+    await refresh(hass, coordinator)
+    assert hass.states.get("binary_sensor.truenas_apps_new").state == "unavailable"
+
+    nas.data["app.query"].append({**nas.data["app.query"][0], "id": "new", "name": "new"})
+    await refresh(hass, coordinator)
+    assert hass.states.get("binary_sensor.truenas_apps_new").state == "on"
+
+
+async def test_cleanup_repair_removes_only_missing(hass, nas, hass_client):
+    entry, coordinator = await setup(hass)
+    nas.data["pool.dataset.query"] = []
+
+    # A failed query must never mark things as deleted
+    nas.failing = {"app.query"}
+    await refresh(hass, coordinator, ORPHAN_REFRESHES)
+    assert coordinator.orphans.confirmed == ["sensor.truenas_datasets_tank_a"]
+    issue_id = f"orphaned_entities_{entry.entry_id}"
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
+
+    client = await hass_client()
+    flow = await (await client.post("/api/repairs/issues/fix", json={"handler": DOMAIN, "issue_id": issue_id})).json()
+    assert "sensor.truenas_datasets_tank_a" in flow["description_placeholders"]["entities"]
+    done = await (await client.post(f"/api/repairs/issues/fix/{flow['flow_id']}", json={})).json()
+    assert done["type"] == "create_entry"
+
+    registry = er.async_get(hass)
+    assert registry.async_get("sensor.truenas_datasets_tank_a") is None
+    assert registry.async_get("binary_sensor.truenas_apps_mealie")
+    assert not ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
+
+
+async def test_feed_and_actions(hass, nas, hass_ws_client):
+    entry, _ = await setup(hass)
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "truenas/subscribe"})
+    assert (await client.receive_json())["success"]
+    inst = (await client.receive_json())["event"]["instances"][0]
+    assert inst["app"][0]["name"] == "mealie"
+    assert inst["dataset"][0]["used_entity"] == "sensor.truenas_datasets_tank_a"
+    assert inst["pool"][0]["free_entity"]
+    assert inst["entities"]["cpu"] == "sensor.truenas_system_cpu_usage"
+    assert inst["alert"][0]["message"] == "boot-pool degraded"
+    assert "/api/webhook/" in inst["webhook_url"]
+
+    async def act(msg_id, kind, action, uid=None):
+        msg = {"id": msg_id, "type": "truenas/action", "entry_id": entry.entry_id, "kind": kind, "action": action}
+        if uid:
+            msg["uid"] = uid
+        await client.send_json(msg)
+        while True:
+            reply = await client.receive_json()
+            if reply["type"] == "result":
+                return reply
+
+    assert (await act(2, "app", "restart", "mealie"))["success"]
+    assert ("app.redeploy", ["mealie"]) in nas.calls
+    assert (await act(3, "rsynctask", "abort", "3"))["success"]
+    assert ("core.job_abort", [77]) in nas.calls
+    assert (await act(4, "service", "stop", "1"))["success"]
+    assert ("service.control", ["STOP", "cifs"]) in nas.calls
+    assert not (await act(5, "app", "stop", "nope"))["success"]
+    assert not (await act(6, "app", "delete", "mealie"))["success"]
+
+    nas.responses["vm.stop"] = {"jsonrpc": "2.0", "error": {"message": "x", "data": {"reason": "VM busy"}}}
+    reply = await act(7, "vm", "stop", "1")
+    assert reply["error"]["message"] == "VM busy"
+
+
+async def test_actions_need_admin(hass, nas, hass_ws_client, hass_read_only_access_token):
+    await setup(hass)
+    client = await hass_ws_client(hass, hass_read_only_access_token)
+    await client.send_json({"id": 1, "type": "truenas/subscribe"})
+    assert (await client.receive_json())["error"]["code"] == "unauthorized"
+
+
+async def test_webhook(hass, nas, hass_client_no_auth):
+    entry, _ = await setup(hass)
+    events = async_capture_events(hass, "truenas_webhook")
+    client = await hass_client_no_auth()
+    url = f"/api/webhook/{entry.data['webhook_id']}"
+    before = len(nas.calls)
+
+    assert (await client.post(url, json={"text": "<b>Disk</b> failed"})).status == 200
+    assert (await client.post(url, data="plain notice")).status == 200
+    assert (await client.post(url, data="x" * 20000)).status == 413
+    await hass.async_block_till_done()
+
+    assert [e.data["message"] for e in events] == ["Disk  failed", "plain notice"]
+    assert len(nas.calls) > before
+
+
+async def test_unload(hass, nas):
+    entry, _ = await setup(hass)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()

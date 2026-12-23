@@ -36,5 +36,21 @@
         "abort": {
             "reconfigure_successful": "Reconfigure successful."
         }
+    },
+    "issues": {
+        "orphaned_entities": {
+            "title": "{count} TrueNAS entities no longer exist on the NAS",
+            "fix_flow": {
+                "step": {
+                    "confirm": {
+                        "title": "Remove old TrueNAS entities",
+                        "description": "These have not been reported by TrueNAS for at least 10 minutes:\n\n{entities}\n\nSubmit to remove them. Dashboards and automations that use them will need updating."
+                    }
+                },
+                "abort": {
+                    "not_loaded": "The TrueNAS integration is not loaded."
+                }
+            }
+        }
     }
 }

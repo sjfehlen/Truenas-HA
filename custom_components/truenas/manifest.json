@@ -1,12 +1,12 @@
 {
     "domain": "truenas",
     "name": "TrueNAS",
-    "version": "2.0.19",
+    "version": "2.1.0",
     "codeowners": [
         "@sjfehlen"
     ],
     "config_flow": true,
-    "dependencies": [],
+    "dependencies": ["frontend", "http", "panel_custom", "webhook", "websocket_api"],
     "documentation": "https://github.com/sjfehlen/Truenas-HA",
     "homeassistant": "2026.8.0",
     "iot_class": "local_polling",

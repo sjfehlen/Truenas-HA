@@ -47,6 +47,8 @@ async def async_setup_entry(
 class TrueNASSensor(TrueNASEntity, SensorEntity):
     """Define an TrueNAS sensor."""
 
+    _platform_domain = "sensor"
+
     def __init__(
         self,
         coordinator: TrueNASCoordinator,
@@ -111,7 +113,7 @@ class TrueNASDatasetSensor(TrueNASSensor):
         ts = datetime.now().isoformat(sep="_", timespec="microseconds")
         await self.hass.async_add_executor_job(
             self.coordinator.api.query,
-            "zfs.snapshot.create",
+            "pool.snapshot.create",
             {"dataset": f"{self._data['name']}", "name": f"custom-{ts}"},
         )
 
@@ -253,6 +255,6 @@ class TrueNASRsynctaskSensor(TrueNASSensor):
 
         await self.hass.async_add_executor_job(
             self.coordinator.api.query,
-            "rsynctask.abort",
-            [self._data["id"]],
+            "core.job_abort",
+            [tmp_job["job"]["id"]],
         )

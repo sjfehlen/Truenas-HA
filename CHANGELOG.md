@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-23
+
+### Added
+- A **TrueNAS** sidebar panel (admins only) with Overview, Storage, Apps, Tasks and
+  Services & VMs tabs. It is mobile friendly, draws history graphs from Home Assistant
+  statistics and rebuilds itself from what TrueNAS reports.
+- Panel controls, each with a confirmation: apps (start, stop, restart, update), cloud
+  sync, rsync, replication and snapshot tasks, dataset snapshots, pool scrubs, services,
+  VMs, and NAS reboot/shutdown (hostname must be typed).
+- A local-only webhook for TrueNAS alert services or your own scripts. It refreshes the
+  data and fires a `truenas_webhook` event; it cannot run anything on the NAS.
+- A repair that lists entities TrueNAS has not reported for 10 minutes and removes them
+  after you confirm.
+
+### Fixed
+- New apps, datasets and other items now get entities without reloading the integration.
+- Removed items now become unavailable instead of keeping their last value.
+- The dataset snapshot service and rsync abort service called API methods that do not
+  exist in TrueNAS 25.10.
+
 ## [2.0.19] - 2026-12-14
 
 ### Fixed

@@ -2,6 +2,33 @@
 
 This is an updated version of the TrueNAS integration for Home Assistant, compatible with **TrueNAS SCALE v25.10.2** API specifications.
 
+## Sidebar panel
+
+Admins get a **TrueNAS** entry in the sidebar: host status and alerts, pool, disk and
+dataset storage with graphs, apps, tasks, services and VMs. Nothing to configure.
+
+### Alert webhook
+
+Copy the URL from the bottom of the panel's Overview tab. In TrueNAS, add an alert
+service of type **Slack** with that URL. Alerts then arrive as the `truenas_webhook`
+event, with `instance`, `title`, `message` and `level`. Scripts can post
+`{"title": "...", "message": "...", "level": "..."}` to the same URL. The webhook only
+accepts requests from your local network.
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: truenas_webhook
+```
+
+## Running the tests
+
+```sh
+uv run --no-project --python 3.14 --with pytest-homeassistant-custom-component \
+  --with 'websockets>=15' --with home-assistant-frontend --with pytz \
+  --with habluetooth==7.1.2 pytest
+```
+
 ## Overview
 
 This custom integration allows Home Assistant to monitor and interact with TrueNAS SCALE systems. It provides sensors for system information, disks, pools, datasets, virtual machines, apps, and more.

@@ -1,0 +1,61 @@
+"""A Home Assistant instance talking to a fake TrueNAS."""
+
+import copy
+
+import pytest
+
+from custom_components.truenas.api import TrueNASAPI
+
+DATA = {
+    "system.info": {"version": "25.10.7", "hostname": "bender", "uptime_seconds": 1000, "physmem": 1000,
+                    "system_product": "x", "system_manufacturer": "y"},
+    "interface.query": [{"id": "eth0", "name": "eth0", "state": {}}],
+    "service.query": [{"id": 1, "service": "cifs", "enable": True, "state": "RUNNING"}],
+    "disk.query": [{"identifier": "{serial}A", "name": "sda", "size": 10}],
+    "disk.temperatures": {"sda": 30},
+    "pool.dataset.query": [{"id": "tank/a", "name": "tank/a", "mountpoint": "/mnt/tank/a",
+                            "used": {"parsed": 5}, "available": {"parsed": 5}}],
+    "pool.query": [{"guid": "g1", "id": 1, "name": "tank", "path": "/mnt/tank/a", "status": "ONLINE", "healthy": True}],
+    "boot.get_state": {"name": "boot-pool", "status": "ONLINE", "healthy": True, "free": 5, "allocated": 5, "path": "/"},
+    "vm.query": [{"id": 1, "name": "haos", "status": {"state": "RUNNING"}, "vcpus": 2, "memory": 4096}],
+    "cloudsync.query": [],
+    "rsynctask.query": [{"id": 3, "desc": "backup", "job": {"state": "RUNNING", "id": 77}}],
+    "replication.query": [],
+    "pool.snapshottask.query": [],
+    "app.query": [{"id": "mealie", "name": "mealie", "state": "RUNNING", "human_version": "1", "version": "1",
+                   "latest_version": "1", "upgrade_available": False}],
+    "alert.list": [{"uuid": "u1", "level": "CRITICAL", "formatted": "boot-pool degraded", "dismissed": False}],
+    "update.status": {"code": "NORMAL", "status": {}},
+    "reporting.netdata_get_data": [],
+}
+
+
+class FakeNAS:
+    def __init__(self):
+        self.data = copy.deepcopy(DATA)
+        self.calls = []
+        self.responses = {}
+        self.failing = set()
+
+    def query(self, api, method, params={}):
+        self.calls.append((method, params))
+        api._error = ""
+        if method in self.failing:
+            return None
+        if method in self.responses:
+            return self.responses[method]
+        return copy.deepcopy(self.data.get(method))
+
+
+@pytest.fixture(autouse=True)
+def auto_enable_custom_integrations(enable_custom_integrations):
+    yield
+
+
+@pytest.fixture
+def nas(monkeypatch):
+    fake = FakeNAS()
+    monkeypatch.setattr(TrueNASAPI, "connect", lambda self: True)
+    monkeypatch.setattr(TrueNASAPI, "connected", lambda self: True)
+    monkeypatch.setattr(TrueNASAPI, "query", lambda self, *a, **k: fake.query(self, *a, **k))
+    return fake

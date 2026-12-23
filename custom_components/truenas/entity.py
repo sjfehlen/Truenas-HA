@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from logging import getLogger
 from typing import Any, Callable
@@ -14,7 +15,6 @@ from homeassistant.helpers import (
     entity_platform as ep,
     entity_registry as er,
 )
-from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import DeviceInfo, Entity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import slugify
@@ -30,61 +30,73 @@ _LOGGER = getLogger(__name__)
 
 
 # ---------------------------
+#   build_unique_id
+# ---------------------------
+def build_unique_id(inst: str, description, item: Mapping | None = None) -> str:
+    """Return the unique id of a description, or of one item of it."""
+    if item is None:
+        return f"{inst.lower()}-{description.key}"
+
+    reference = slugify(str(item[description.data_reference]).lower())
+    return f"{inst.lower()}-{description.key}-{reference}"
+
+
+# ---------------------------
 #   async_add_entities
 # ---------------------------
 async def async_add_entities(
     hass: HomeAssistant, config_entry: ConfigEntry, dispatcher: dict[str, Callable]
 ):
-    """Add entities."""
+    """Add entities, and keep adding them as TrueNAS gains new items."""
     platform = ep.async_get_current_platform()
     services = platform.platform.SENSOR_SERVICES
     descriptions = platform.platform.SENSOR_TYPES
+    coordinator = hass.data[DOMAIN][config_entry.entry_id]
+    lock = asyncio.Lock()
 
     for service in services:
         platform.async_register_entity_service(service[0], service[1], service[2])
 
-    @callback
-    async def async_update_controller(coordinator):
-        """Update the values of the controller."""
-
-        async def async_check_exist(obj, coordinator, uid: None) -> None:
-            """Check entity exists."""
+    async def async_update_controller() -> None:
+        """Add entities that do not exist yet."""
+        async with lock:
             entity_registry = er.async_get(hass)
-            if uid:
-                unique_id = f"{obj._inst.lower()}-{obj.entity_description.key}-{slugify(str(obj._data[obj.entity_description.data_reference]).lower())}"
-            else:
-                unique_id = f"{obj._inst.lower()}-{obj.entity_description.key}"
+            inst = config_entry.data[CONF_NAME]
+            new = []
 
-            entity_id = entity_registry.async_get_entity_id(
-                platform.domain, DOMAIN, unique_id
-            )
-            entity = entity_registry.async_get(entity_id)
-            if entity is None or (
-                (entity_id not in platform.entities) and (entity.disabled is False)
-            ):
-                _LOGGER.debug("Add entity %s", entity_id)
-                await platform.async_add_entities([obj])
+            for description in descriptions:
+                data = coordinator.data[description.data_path]
+                if not description.data_reference:
+                    if data.get(description.data_attribute) is None:
+                        continue
+                    items = [(None, None)]
+                else:
+                    items = list(data.items())
 
-        for entity_description in descriptions:
-            data = coordinator.data[entity_description.data_path]
-            if not entity_description.data_reference:
-                if data.get(entity_description.data_attribute) is None:
-                    continue
-                obj = dispatcher[entity_description.func](
-                    coordinator, entity_description
-                )
-                await async_check_exist(obj, coordinator, None)
-            else:
-                for uid in data:
-                    obj = dispatcher[entity_description.func](
-                        coordinator, entity_description, uid
+                for uid, item in items:
+                    entity_id = entity_registry.async_get_entity_id(
+                        platform.domain, DOMAIN, build_unique_id(inst, description, item)
                     )
-                    await async_check_exist(obj, coordinator, uid)
+                    if entity_id:
+                        entry = entity_registry.async_get(entity_id)
+                        if entity_id in platform.entities or entry.disabled:
+                            continue
 
-    await async_update_controller(hass.data[DOMAIN][config_entry.entry_id])
+                    new.append(
+                        dispatcher[description.func](coordinator, description, uid)
+                    )
 
-    unsub = async_dispatcher_connect(hass, "update_sensors", async_update_controller)
-    config_entry.async_on_unload(unsub)
+            if new:
+                _LOGGER.debug("Add %s entities", len(new))
+                await platform.async_add_entities(new)
+
+    await async_update_controller()
+
+    @callback
+    def _schedule_update() -> None:
+        config_entry.async_create_task(hass, async_update_controller())
+
+    config_entry.async_on_unload(coordinator.async_add_listener(_schedule_update))
 
 
 # ---------------------------
@@ -113,8 +125,6 @@ class TrueNASEntity(CoordinatorEntity[TrueNASCoordinator], Entity):
         else:
             self._data = coordinator.data[self.entity_description.data_path]
 
-        platform = ep.async_get_current_platform()
-
         dev_group = self.entity_description.ha_group
         if self.entity_description.ha_group.startswith("data__"):
             dev_group = self.entity_description.ha_group[6:]
@@ -130,16 +140,26 @@ class TrueNASEntity(CoordinatorEntity[TrueNASCoordinator], Entity):
             )
             if part
         )
-        self.entity_id = f"{platform.domain}.{object_id}"
+        self.entity_id = f"{self._platform_domain}.{object_id}"
 
     @callback
     def _handle_coordinator_update(self) -> None:
-        self._data = self.coordinator.data[self.entity_description.data_path]
+        data = self.coordinator.data[self.entity_description.data_path]
         if self._uid:
-            self._data = self.coordinator.data[self.entity_description.data_path][
-                self._uid
-            ]
+            data = data.get(self._uid)
+        if data is not None:
+            self._data = data
         super()._handle_coordinator_update()
+
+    @property
+    def available(self) -> bool:
+        """Unavailable once TrueNAS no longer reports the item."""
+        if (
+            self._uid
+            and self._uid not in self.coordinator.data[self.entity_description.data_path]
+        ):
+            return False
+        return super().available
 
     @property
     def name(self) -> str:
@@ -155,10 +175,9 @@ class TrueNASEntity(CoordinatorEntity[TrueNASCoordinator], Entity):
     @property
     def unique_id(self) -> str:
         """Return a unique id for this entity."""
-        if self._uid:
-            return f"{self._inst.lower()}-{self.entity_description.key}-{slugify(str(self._data[self.entity_description.data_reference]).lower())}"
-        else:
-            return f"{self._inst.lower()}-{self.entity_description.key}"
+        return build_unique_id(
+            self._inst, self.entity_description, self._data if self._uid else None
+        )
 
     @property
     def device_info(self) -> DeviceInfo:

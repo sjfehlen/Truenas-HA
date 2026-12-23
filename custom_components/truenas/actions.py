@@ -1,0 +1,94 @@
+"""Actions the panel can run on TrueNAS."""
+
+from __future__ import annotations
+
+import time
+
+from datetime import datetime
+
+from homeassistant.exceptions import HomeAssistantError
+
+# (kind, action) -> (API method, params builder). The builder gets the item.
+ACTIONS = {
+    ("app", "start"): ("app.start", lambda i: [i["id"]]),
+    ("app", "stop"): ("app.stop", lambda i: [i["id"]]),
+    # 25.10 has no app.restart; redeploy recreates the containers
+    ("app", "restart"): ("app.redeploy", lambda i: [i["id"]]),
+    ("app", "update"): ("app.upgrade", lambda i: [i["id"]]),
+    ("vm", "start"): ("vm.start", lambda i: [i["id"]]),
+    ("vm", "stop"): ("vm.stop", lambda i: [i["id"], {"force_after_timeout": True}]),
+    ("vm", "restart"): ("vm.restart", lambda i: [i["id"]]),
+    ("service", "start"): ("service.control", lambda i: ["START", i["service"]]),
+    ("service", "stop"): ("service.control", lambda i: ["STOP", i["service"]]),
+    ("service", "restart"): ("service.control", lambda i: ["RESTART", i["service"]]),
+    ("cloudsync", "run"): ("cloudsync.sync", lambda i: [i["id"]]),
+    ("cloudsync", "abort"): ("cloudsync.abort", lambda i: [i["id"]]),
+    ("rsynctask", "run"): ("rsynctask.run", lambda i: [i["id"]]),
+    ("rsynctask", "abort"): ("core.job_abort", lambda i: [i["job_id"]]),
+    ("replication", "run"): ("replication.run", lambda i: [i["id"]]),
+    ("snapshottask", "run"): ("pool.snapshottask.run", lambda i: [i["id"]]),
+    ("dataset", "snapshot"): (
+        "pool.snapshot.create",
+        lambda i: [
+            {"dataset": i["id"], "name": f"ha-{datetime.now():%Y-%m-%d_%H-%M-%S}"}
+        ],
+    ),
+    ("pool", "scrub"): ("pool.scrub.run", lambda i: [i["name"], 0]),
+    ("system", "reboot"): ("system.reboot", lambda i: ["Home Assistant panel"]),
+    ("system", "shutdown"): ("system.shutdown", lambda i: ["Home Assistant panel"]),
+}
+
+
+def _error_reason(result) -> str | None:
+    """Return the message of a JSON-RPC error response."""
+    if not (isinstance(result, dict) and "jsonrpc" in result and "error" in result):
+        return None
+
+    error = result["error"] or {}
+    data = error.get("data") or {}
+    return data.get("reason") or error.get("message") or "Unknown error"
+
+
+def _call(api, method: str, params: list):
+    """Call the API and raise on any failure."""
+    result = api.query(method, params)
+    if not api.connected():
+        raise HomeAssistantError(f"Lost the connection to TrueNAS during {method}")
+    if reason := _error_reason(result):
+        raise HomeAssistantError(reason)
+    return result
+
+
+def run_action(coordinator, kind: str, action: str, uid: str | None) -> None:
+    """Run one action. Blocking: call from an executor thread.
+
+    Jobs that fail within a few seconds are reported; longer ones keep running.
+    """
+    if (kind, action) not in ACTIONS:
+        raise HomeAssistantError(f"Unknown action {kind}.{action}")
+
+    item = {}
+    if kind != "system":
+        # ids arrive as strings; TrueNAS keys can be integers
+        item = next(
+            (v for k, v in list(coordinator.ds[kind].items()) if str(k) == uid), None
+        )
+        if item is None:
+            raise HomeAssistantError(f"That {kind} no longer exists on TrueNAS")
+
+    method, params = ACTIONS[(kind, action)]
+    result = _call(coordinator.api, method, params(item))
+
+    # A job method returns the job id
+    if not isinstance(result, int) or isinstance(result, bool) or kind == "system":
+        return
+
+    for _ in range(5):
+        time.sleep(1)
+        jobs = _call(coordinator.api, "core.get_jobs", [[["id", "=", result]]])
+        if not jobs:
+            return
+        if jobs[0].get("state") == "FAILED":
+            raise HomeAssistantError(jobs[0].get("error") or f"{method} failed")
+        if jobs[0].get("state") not in ("WAITING", "RUNNING"):
+            return

@@ -59,7 +59,10 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
             "replication": {},
             "snapshottask": {},
             "app": {},
+            "alert": {},
         }
+        # Data paths whose latest query succeeded; only these can show orphans
+        self.loaded: set[str] = set()
 
         self.api = TrueNASAPI(
             config_entry.data[CONF_HOST],
@@ -103,6 +106,7 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
             self.get_replication,
             self.get_snapshottask,
             self.get_app,
+            self.get_alerts,
         ]
 
         for job in jobs:
@@ -118,6 +122,47 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
             raise UpdateFailed("TrueNas Disconnected")
 
         return self.ds
+
+    # ---------------------------
+    #   _fetch
+    # ---------------------------
+    def _fetch(self, path: str, method: str, key: str) -> list | None:
+        """Query a list and drop items TrueNAS no longer reports.
+
+        Returns None, keeping the previous data, when the query failed.
+        """
+        source = self.api.query(method)
+        if not isinstance(source, list):
+            self.loaded.discard(path)
+            return None
+
+        self._prune(path, {entry.get(key) for entry in source})
+        return source
+
+    def _prune(self, path: str, keep: set) -> None:
+        """Remove items not in keep and mark the path as loaded."""
+        for uid in [uid for uid in self.ds[path] if uid not in keep]:
+            del self.ds[path][uid]
+
+        self.loaded.add(path)
+
+    # ---------------------------
+    #   get_alerts
+    # ---------------------------
+    def get_alerts(self) -> None:
+        """Get active alerts from TrueNAS (shown in the panel)."""
+        source = self.api.query("alert.list")
+        if not isinstance(source, list):
+            return
+
+        self.ds["alert"] = {
+            alert.get("uuid"): {
+                "level": alert.get("level", ""),
+                "message": alert.get("formatted") or alert.get("text", ""),
+            }
+            for alert in source
+            if not alert.get("dismissed")
+        }
 
     # ---------------------------
     #   get_systeminfo
@@ -199,9 +244,13 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
             )
             self.ds["system_info"]["uptimeEpoch"] = utc_from_timestamp(uptime_tm)
 
+        interfaces = self._fetch("interface", "interface.query", "id")
+        if interfaces is None:
+            return
+
         self.ds["interface"] = parse_api(
             data=self.ds["interface"],
-            source=self.api.query("interface.query"),
+            source=interfaces,
             key="id",
             vals=[
                 {"name": "id", "default": "unknown"},
@@ -443,9 +492,13 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
     # ---------------------------
     def get_service(self) -> None:
         """Get service info from TrueNAS."""
+        source = self._fetch("service", "service.query", "id")
+        if source is None:
+            return
+
         self.ds["service"] = parse_api(
             data=self.ds["service"],
-            source=self.api.query("service.query"),
+            source=source,
             key="id",
             vals=[
                 {"name": "id", "default": 0},
@@ -466,9 +519,17 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
     # ---------------------------
     def get_pool(self) -> None:
         """Get pools from TrueNAS."""
+        pools = self.api.query("pool.query")
+        boot = self.api.query("boot.get_state")
+        if not isinstance(pools, list) or not (isinstance(boot, dict) and "name" in boot):
+            self.loaded.discard("pool")
+            return
+
+        self._prune("pool", {pool.get("guid") for pool in pools} | {boot["name"]})
+
         self.ds["pool"] = parse_api(
             data=self.ds["pool"],
-            source=self.api.query("pool.query"),
+            source=pools,
             key="guid",
             vals=[
                 {"name": "guid", "default": 0},
@@ -517,7 +578,7 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
 
         self.ds["pool"] = parse_api(
             data=self.ds["pool"],
-            source=self.api.query("boot.get_state"),
+            source=boot,
             key="name",
             vals=[
                 {"name": "guid", "default": "boot-pool"},
@@ -622,9 +683,13 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
     # ---------------------------
     def get_dataset(self) -> None:
         """Get datasets from TrueNAS."""
+        source = self._fetch("dataset", "pool.dataset.query", "id")
+        if source is None:
+            return
+
         self.ds["dataset"] = parse_api(
-            data={},
-            source=self.api.query("pool.dataset.query"),
+            data=self.ds["dataset"],
+            source=source,
             key="id",
             vals=[
                 {"name": "id", "default": "unknown"},
@@ -692,9 +757,13 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
     # ---------------------------
     def get_disk(self) -> None:
         """Get disks from TrueNAS."""
+        source = self._fetch("disk", "disk.query", "identifier")
+        if source is None:
+            return
+
         self.ds["disk"] = parse_api(
             data=self.ds["disk"],
-            source=self.api.query("disk.query"),
+            source=source,
             key="identifier",
             vals=[
                 {"name": "name", "default": "unknown"},
@@ -732,9 +801,13 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
     # ---------------------------
     def get_vm(self) -> None:
         """Get VMs from TrueNAS."""
+        source = self._fetch("vm", "vm.query", "id")
+        if source is None:
+            return
+
         self.ds["vm"] = parse_api(
             data=self.ds["vm"],
-            source=self.api.query("vm.query"),
+            source=source,
             key="id",
             vals=[
                 {"name": "id", "default": 0},
@@ -776,9 +849,13 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
     # ---------------------------
     def get_cloudsync(self) -> None:
         """Get cloudsync from TrueNAS."""
+        source = self._fetch("cloudsync", "cloudsync.query", "id")
+        if source is None:
+            return
+
         self.ds["cloudsync"] = parse_api(
             data=self.ds["cloudsync"],
-            source=self.api.query("cloudsync.query"),
+            source=source,
             key="id",
             vals=[
                 {"name": "id", "default": "unknown"},
@@ -815,9 +892,13 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
     # ---------------------------
     def get_rsynctask(self) -> None:
         """Get rsync tasks from TrueNAS."""
+        source = self._fetch("rsynctask", "rsynctask.query", "id")
+        if source is None:
+            return
+
         self.ds["rsynctask"] = parse_api(
             data=self.ds["rsynctask"],
-            source=self.api.query("rsynctask.query"),
+            source=source,
             key="id",
             vals=[
                 {"name": "id", "default": 0},
@@ -842,6 +923,7 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
                     "default": 0,
                     "convert": "utc_from_timestamp",
                 },
+                {"name": "job_id", "source": "job/id", "default": 0},
                 {"name": "job_percent", "source": "job/progress/percent", "default": 0},
                 {
                     "name": "job_description",
@@ -867,9 +949,13 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
     # ---------------------------
     def get_replication(self) -> None:
         """Get replication from TrueNAS."""
+        source = self._fetch("replication", "replication.query", "id")
+        if source is None:
+            return
+
         self.ds["replication"] = parse_api(
             data=self.ds["replication"],
-            source=self.api.query("replication.query"),
+            source=source,
             key="id",
             vals=[
                 {"name": "id", "default": 0},
@@ -909,9 +995,13 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
     # ---------------------------
     def get_snapshottask(self) -> None:
         """Get snapshot tasks from TrueNAS."""
+        source = self._fetch("snapshottask", "pool.snapshottask.query", "id")
+        if source is None:
+            return
+
         self.ds["snapshottask"] = parse_api(
             data=self.ds["snapshottask"],
-            source=self.api.query("pool.snapshottask.query"),
+            source=source,
             key="id",
             vals=[
                 {"name": "id", "default": 0},
@@ -938,9 +1028,13 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
     # ---------------------------
     def get_app(self) -> None:
         """Get Apps from TrueNAS."""
+        source = self._fetch("app", "app.query", "id")
+        if source is None:
+            return
+
         self.ds["app"] = parse_api(
             data=self.ds["app"],
-            source=self.api.query("app.query"),
+            source=source,
             key="id",
             vals=[
                 {"name": "id", "default": 0},
@@ -974,3 +1068,5 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
 
         for uid, vals in self.ds["app"].items():
             self.ds["app"][uid]["running"] = vals["state"] == "RUNNING"
+            if not vals["update_available"]:
+                vals.pop("update_jobid", None)

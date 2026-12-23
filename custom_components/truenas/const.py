@@ -5,6 +5,15 @@ import voluptuous as vol
 from homeassistant.const import Platform
 from homeassistant.helpers import config_validation as cv
 
+# Fired when TrueNAS posts to the webhook
+EVENT_WEBHOOK = "truenas_webhook"
+
+# Sent after every coordinator refresh so open panels redraw
+SIGNAL_UPDATED = "truenas_panel_updated"
+
+# Refreshes (1 per minute) an item must be missing before cleanup is suggested
+ORPHAN_REFRESHES = 10
+
 PLATFORMS = [
     Platform.SENSOR,
     Platform.BINARY_SENSOR,
@@ -22,6 +31,7 @@ DEFAULT_DEVICE_NAME = "TrueNAS"
 DEFAULT_SSL_VERIFY = False
 
 TO_REDACT = {
+    "webhook_id",
     "username",
     "password",
     "encryption_password",

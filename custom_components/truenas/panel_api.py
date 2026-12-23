@@ -1,0 +1,156 @@
+"""Websocket API that feeds the TrueNAS panel."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+import voluptuous as vol
+
+from homeassistant.components import websocket_api
+from homeassistant.const import CONF_NAME
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
+
+from .actions import run_action
+from .cleanup import PLATFORM_TYPES
+from .const import DOMAIN, SIGNAL_UPDATED
+from .entity import build_unique_id
+from .hooks import async_webhook_url
+
+# data path -> {field in the payload: (platform, description key)}
+ITEM_ENTITIES = {
+    "pool": {"free_entity": ("sensor", "pool_free")},
+    "dataset": {"used_entity": ("sensor", "dataset")},
+    "disk": {"temperature_entity": ("sensor", "disk")},
+    "interface": {
+        "rx_entity": ("sensor", "traffic_rx"),
+        "tx_entity": ("sensor", "traffic_tx"),
+    },
+}
+SYSTEM_ENTITIES = {
+    "cpu": "system_cpu_usage",
+    "memory": "system_memory_usage",
+    "temperature": "system_cpu_temperature",
+    "load": "system_load_shortterm",
+    "arc": "system_cache_size-arc_value",
+}
+
+
+def _json_safe(value: Any) -> Any:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in list(value.items())}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    return value
+
+
+def build_instance(hass: HomeAssistant, coordinator) -> dict[str, Any]:
+    """Everything the panel shows for one TrueNAS."""
+    inst = coordinator.config_entry.data[CONF_NAME]
+    registry = er.async_get(hass)
+    descriptions = {
+        (domain, description.key): description
+        for domain, types in PLATFORM_TYPES.items()
+        for description in types
+    }
+
+    def entity_id(domain: str, key: str, item=None) -> str | None:
+        unique_id = build_unique_id(inst, descriptions[(domain, key)], item)
+        return registry.async_get_entity_id(domain, DOMAIN, unique_id)
+
+    payload: dict[str, Any] = {
+        "entry_id": coordinator.config_entry.entry_id,
+        "name": inst,
+        "connected": coordinator.last_update_success,
+        "system": _json_safe(coordinator.ds["system_info"]),
+        "entities": {
+            name: entity_id("sensor", key) for name, key in SYSTEM_ENTITIES.items()
+        },
+        "orphans": len(coordinator.orphans.confirmed),
+        "webhook_url": async_webhook_url(hass, coordinator.config_entry),
+    }
+    payload["system"].pop("system_serial", None)
+
+    for path, data in list(coordinator.ds.items()):
+        if path == "system_info":
+            continue
+        items = []
+        for uid, values in list(data.items()):
+            item = _json_safe(values)
+            item["uid"] = str(uid)
+            item.pop("serial", None)
+            for field, (domain, key) in ITEM_ENTITIES.get(path, {}).items():
+                item[field] = entity_id(domain, key, values)
+            items.append(item)
+        payload[path] = items
+
+    return payload
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/subscribe"})
+@callback
+def ws_subscribe(hass, connection, msg) -> None:
+    """Send a snapshot now and after every refresh."""
+
+    @callback
+    def forward() -> None:
+        connection.send_message(
+            websocket_api.event_message(
+                msg["id"],
+                {
+                    "instances": [
+                        build_instance(hass, coordinator)
+                        for coordinator in hass.data.get(DOMAIN, {}).values()
+                    ]
+                },
+            )
+        )
+
+    connection.subscriptions[msg["id"]] = async_dispatcher_connect(
+        hass, SIGNAL_UPDATED, forward
+    )
+    connection.send_result(msg["id"])
+    forward()
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/action",
+        vol.Required("entry_id"): str,
+        vol.Required("kind"): str,
+        vol.Required("action"): str,
+        vol.Optional("uid"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_action(hass, connection, msg) -> None:
+    """Run an action, then refresh."""
+    coordinator = hass.data.get(DOMAIN, {}).get(msg["entry_id"])
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "TrueNAS is not loaded")
+        return
+
+    try:
+        await hass.async_add_executor_job(
+            run_action, coordinator, msg["kind"], msg["action"], msg.get("uid")
+        )
+    except HomeAssistantError as err:
+        connection.send_error(msg["id"], "action_failed", str(err))
+        return
+
+    connection.send_result(msg["id"])
+    await coordinator.async_request_refresh()
+
+
+@callback
+def async_register_websocket(hass: HomeAssistant) -> None:
+    """Register the panel's websocket commands."""
+    websocket_api.async_register_command(hass, ws_subscribe)
+    websocket_api.async_register_command(hass, ws_action)

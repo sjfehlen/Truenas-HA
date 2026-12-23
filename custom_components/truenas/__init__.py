@@ -2,15 +2,35 @@
 
 from __future__ import annotations
 
-
-from homeassistant.core import HomeAssistant
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.typing import ConfigType
 
+from .cleanup import OrphanTracker, async_delete_issue
 from .const import (
     DOMAIN,
     PLATFORMS,
+    SIGNAL_UPDATED,
 )
 from .coordinator import TrueNASCoordinator
+from .hooks import async_register_webhook
+from .panel import async_register_panel, async_register_static, async_remove_panel
+from .panel_api import async_register_websocket
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+# ---------------------------
+#   async_setup
+# ---------------------------
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register what only needs registering once."""
+    hass.data.setdefault(DOMAIN, {})
+    await async_register_static(hass)
+    async_register_websocket(hass)
+    return True
 
 
 # ---------------------------
@@ -20,8 +40,19 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     """Set up TrueNAS config entry."""
     coordinator = TrueNASCoordinator(hass, config_entry)
     await coordinator.async_config_entry_first_refresh()
+    coordinator.orphans = OrphanTracker(hass, coordinator)
     hass.data.setdefault(DOMAIN, {})[config_entry.entry_id] = coordinator
     await hass.config_entries.async_forward_entry_setups(config_entry, PLATFORMS)
+
+    @callback
+    def _refreshed() -> None:
+        coordinator.orphans.async_check()
+        async_dispatcher_send(hass, SIGNAL_UPDATED)
+
+    config_entry.async_on_unload(coordinator.async_add_listener(_refreshed))
+    async_register_webhook(hass, config_entry)
+    await async_register_panel(hass)
+    async_dispatcher_send(hass, SIGNAL_UPDATED)
     return True
 
 
@@ -35,5 +66,16 @@ async def async_unload_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> 
         config_entry, PLATFORMS
     ):
         hass.data[DOMAIN].pop(config_entry.entry_id)
+        async_dispatcher_send(hass, SIGNAL_UPDATED)
 
     return unload_ok
+
+
+# ---------------------------
+#   async_remove_entry
+# ---------------------------
+async def async_remove_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> None:
+    """Clean up the panel and repair when the integration is removed."""
+    async_delete_issue(hass, config_entry.entry_id)
+    if not hass.data.get(DOMAIN):
+        async_remove_panel(hass)

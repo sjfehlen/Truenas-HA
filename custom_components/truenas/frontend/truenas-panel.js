@@ -1,0 +1,724 @@
+// TrueNAS panel for Home Assistant.
+// Everything shown comes from the truenas/subscribe feed, so new, renamed and
+// removed apps, datasets and tasks appear on their own. No external imports.
+
+const TABS = [
+  ["overview", "Overview", "mdi:nas"],
+  ["storage", "Storage", "mdi:database"],
+  ["apps", "Apps", "mdi:apps"],
+  ["tasks", "Tasks", "mdi:sync"],
+  ["services", "Services & VMs", "mdi:cog"],
+];
+
+const RANGES = {
+  "24h": { hours: 24, period: "5minute" },
+  "7d": { hours: 168, period: "hour" },
+  "30d": { hours: 720, period: "hour" },
+  "1y": { hours: 8760, period: "day" },
+};
+
+const SERIES_COLORS = ["#2a78d6", "#eb6834"];
+const CHART_TTL = 5 * 60 * 1000;
+
+const esc = (value) =>
+  String(value ?? "").replace(
+    /[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]
+  );
+
+const bytes = (value) => {
+  let n = Number(value);
+  if (!Number.isFinite(n)) return "—";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+  let i = 0;
+  while (Math.abs(n) >= 1024 && i < units.length - 1) {
+    n /= 1024;
+    i += 1;
+  }
+  return `${n.toFixed(n >= 100 || i === 0 ? 0 : 1)} ${units[i]}`;
+};
+
+const num = (value, digits = 1) => {
+  const n = Number(value);
+  return Number.isFinite(n) ? n.toLocaleString(undefined, { maximumFractionDigits: digits }) : "—";
+};
+
+const when = (iso) => {
+  const d = new Date(iso);
+  if (!iso || Number.isNaN(d.getTime())) return "never";
+  return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+};
+
+const since = (iso) => {
+  const ms = Date.now() - new Date(iso).getTime();
+  if (!iso || !Number.isFinite(ms)) return "—";
+  const days = Math.floor(ms / 86400000);
+  const hours = Math.floor((ms % 86400000) / 3600000);
+  return days ? `${days}d ${hours}h` : `${hours}h ${Math.floor((ms % 3600000) / 60000)}m`;
+};
+
+const STYLE = `
+:host { display:block; height:100%; overflow:auto; background:var(--primary-background-color);
+  color:var(--primary-text-color); font-family:var(--ha-font-family-body, Roboto, sans-serif); }
+* { box-sizing:border-box; }
+header { position:sticky; top:0; z-index:2; background:var(--app-header-background-color, var(--primary-color));
+  color:var(--app-header-text-color, #fff); }
+.bar { display:flex; align-items:center; gap:8px; min-height:56px; padding:0 12px; }
+.bar h1 { font-size:20px; font-weight:500; margin:0; flex:1; }
+select, input { font:inherit; color:var(--primary-text-color); background:var(--card-background-color);
+  border:1px solid var(--divider-color); border-radius:8px; padding:8px 10px; min-height:40px; }
+nav { display:flex; overflow-x:auto; scrollbar-width:none; }
+nav button { flex:1 0 auto; background:none; border:0; border-bottom:3px solid transparent; color:inherit;
+  opacity:.75; padding:10px 14px; min-height:44px; font:inherit; cursor:pointer; display:flex; gap:6px;
+  align-items:center; justify-content:center; }
+nav button[aria-selected="true"] { opacity:1; border-bottom-color:currentColor; }
+main { padding:12px; max-width:1200px; margin:0 auto; padding-bottom:calc(32px + env(safe-area-inset-bottom)); }
+h2 { font-size:16px; font-weight:500; margin:20px 4px 8px; }
+.grid { display:grid; gap:12px; grid-template-columns:repeat(auto-fill, minmax(min(300px, 100%), 1fr)); }
+.tiles { display:grid; gap:8px; grid-template-columns:repeat(auto-fill, minmax(140px, 1fr)); }
+.card { background:var(--card-background-color); border-radius:var(--ha-card-border-radius, 12px);
+  border:1px solid var(--divider-color); padding:14px; min-width:0; }
+.label { color:var(--secondary-text-color); font-size:13px; }
+.big { font-size:24px; margin-top:4px; overflow-wrap:anywhere; }
+.row { display:flex; align-items:center; gap:10px; }
+.row .grow { flex:1; min-width:0; }
+.name { font-weight:500; overflow-wrap:anywhere; }
+.actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; align-items:center; }
+button.act { font:inherit; cursor:pointer; min-height:40px; padding:6px 14px; border-radius:20px;
+  border:1px solid var(--divider-color); background:none; color:var(--primary-color); }
+button.act.danger { color:var(--error-color); }
+button.act.solid { background:var(--primary-color); color:var(--text-primary-color, #fff); border-color:transparent; }
+button.act.solid.danger { background:var(--error-color); }
+button.act:disabled { opacity:.45; cursor:default; }
+button.link { background:none; border:0; padding:0; font:inherit; color:inherit; text-align:left; cursor:pointer; }
+.pill { font-size:12px; border-radius:12px; padding:3px 10px; border:1px solid currentColor; white-space:nowrap; }
+.good { color:var(--success-color, #2e7d32); } .warn { color:var(--warning-color, #b26a00); }
+.bad { color:var(--error-color); } .idle { color:var(--secondary-text-color); }
+.meter { height:8px; border-radius:4px; background:var(--divider-color); overflow:hidden; margin:8px 0 4px; }
+.meter i { display:block; height:100%; border-radius:4px; background:var(--primary-color); }
+.meter i.warn { background:var(--warning-color, #b26a00); } .meter i.bad { background:var(--error-color); }
+.banner { border-left:4px solid var(--warning-color, #b26a00); margin-bottom:8px; overflow-wrap:anywhere; }
+.banner.bad { border-left-color:var(--error-color); color:inherit; }
+.banner a { color:var(--primary-color); }
+.toolbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:12px; }
+.toolbar input { flex:1; min-width:160px; }
+.seg { display:inline-flex; border:1px solid var(--divider-color); border-radius:20px; overflow:hidden; }
+.seg button { font:inherit; border:0; background:none; color:inherit; padding:6px 14px; min-height:36px; cursor:pointer; }
+.seg button[aria-pressed="true"] { background:var(--primary-color); color:var(--text-primary-color, #fff); }
+.chart { position:relative; touch-action:pan-y; }
+.chart svg { width:100%; height:120px; display:block; overflow:visible; }
+.chart .axis { display:flex; justify-content:space-between; font-size:11px; color:var(--secondary-text-color); }
+.chart .readout { font-size:13px; min-height:18px; margin:4px 0; }
+.chart .cross { position:absolute; top:0; width:1px; background:var(--secondary-text-color); pointer-events:none; }
+.key { display:inline-block; width:10px; height:10px; border-radius:2px; margin:0 4px 0 8px; }
+.empty { color:var(--secondary-text-color); text-align:center; padding:24px; }
+dialog { border:0; border-radius:16px; padding:20px; width:min(560px, calc(100vw - 24px));
+  background:var(--card-background-color); color:var(--primary-text-color); }
+dialog::backdrop { background:rgba(0,0,0,.5); }
+dialog h3 { margin:0 0 10px; font-size:18px; }
+dialog input { width:100%; margin-top:8px; }
+dialog .actions { justify-content:flex-end; }
+.toast { position:fixed; left:12px; right:12px; bottom:calc(12px + env(safe-area-inset-bottom)); margin:auto;
+  max-width:520px; background:var(--primary-text-color); color:var(--primary-background-color);
+  border-radius:8px; padding:12px 16px; z-index:3; }
+`;
+
+class TrueNASPanel extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._data = null;
+    this._error = "";
+    this._tab = localStorage.getItem("truenas.tab") || "overview";
+    this._range = localStorage.getItem("truenas.range") || "24h";
+    this._selected = null;
+    this._search = "";
+    this._busy = new Set();
+    this._charts = new Map();
+    this._unsub = null;
+    this._connection = null;
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._syncMenu();
+    if (hass.connection !== this._connection) this._subscribe();
+  }
+
+  get hass() {
+    return this._hass;
+  }
+
+  set narrow(narrow) {
+    this._narrow = narrow;
+    this._syncMenu();
+  }
+
+  connectedCallback() {
+    this._build();
+    this._subscribe();
+  }
+
+  disconnectedCallback() {
+    this._unsubscribe();
+    clearTimeout(this._toastTimer);
+  }
+
+  // ------------------------------------------------------------------ data
+
+  async _subscribe() {
+    if (!this._hass || !this.isConnected) return;
+    if (this._connection === this._hass.connection) return;
+    this._unsubscribe();
+    const connection = this._hass.connection;
+    this._connection = connection;
+    try {
+      const unsub = await connection.subscribeMessage(
+        (snapshot) => {
+          this._data = snapshot;
+          this._error = "";
+          this._render();
+        },
+        { type: "truenas/subscribe" }
+      );
+      // The panel may have closed while subscribing
+      if (this._connection === connection) this._unsub = unsub;
+      else unsub();
+    } catch (err) {
+      this._connection = null;
+      this._error = `Couldn't load TrueNAS: ${err?.message || err}`;
+      this._render();
+    }
+  }
+
+  _unsubscribe() {
+    if (this._unsub) Promise.resolve(this._unsub()).catch(() => {});
+    this._unsub = null;
+    this._connection = null;
+  }
+
+  get _inst() {
+    const all = this._data?.instances || [];
+    return all.find((i) => i.entry_id === this._selected) || all[0];
+  }
+
+  // ----------------------------------------------------------------- shell
+
+  _build() {
+    if (this._main) return;
+    this.shadowRoot.innerHTML = `<style>${STYLE}</style>
+      <header>
+        <div class="bar">
+          <ha-menu-button></ha-menu-button>
+          <h1>TrueNAS</h1>
+          <select id="instance" aria-label="TrueNAS system" hidden></select>
+        </div>
+        <nav role="tablist">${TABS.map(
+          ([id, label, icon]) =>
+            `<button role="tab" data-tab="${id}"><ha-icon icon="${icon}"></ha-icon>${label}</button>`
+        ).join("")}</nav>
+      </header>
+      <main></main>
+      <dialog></dialog>
+      <div class="toast" role="status" hidden></div>`;
+    this._main = this.shadowRoot.querySelector("main");
+    this._dialog = this.shadowRoot.querySelector("dialog");
+    this._toast = this.shadowRoot.querySelector(".toast");
+    this.shadowRoot.addEventListener("click", (ev) => this._onClick(ev));
+    this.shadowRoot.querySelector("#instance").addEventListener("change", (ev) => {
+      this._selected = ev.target.value;
+      this._render();
+    });
+    this._main.addEventListener("input", (ev) => {
+      if (ev.target.id !== "search") return;
+      this._search = ev.target.value;
+      this._filter();
+    });
+    this._syncMenu();
+    this._render();
+  }
+
+  _syncMenu() {
+    const menu = this.shadowRoot?.querySelector("ha-menu-button");
+    if (!menu) return;
+    menu.hass = this._hass;
+    menu.narrow = this._narrow;
+  }
+
+  _render() {
+    if (!this._main) return;
+    this.shadowRoot.querySelectorAll("nav button").forEach((b) =>
+      b.setAttribute("aria-selected", String(b.dataset.tab === this._tab))
+    );
+
+    const all = this._data?.instances || [];
+    const select = this.shadowRoot.querySelector("#instance");
+    select.hidden = all.length < 2;
+    select.innerHTML = all
+      .map((i) => `<option value="${esc(i.entry_id)}" ${i === this._inst ? "selected" : ""}>${esc(i.name)}</option>`)
+      .join("");
+
+    const inst = this._inst;
+    if (this._error || !inst) {
+      const text = this._error || (this._data ? "No TrueNAS is loaded." : "Loading…");
+      this._main.innerHTML = `<div class="empty">${esc(text)}</div>`;
+      return;
+    }
+
+    // Keep the search box focused across live refreshes
+    const focused = this.shadowRoot.activeElement?.id === "search";
+    const scroll = this.scrollTop;
+    this._main.innerHTML = this._banners(inst) + this[`_${this._tab}`](inst);
+    this._filter();
+    if (focused) {
+      const input = this._main.querySelector("#search");
+      input?.focus();
+      input?.setSelectionRange(input.value.length, input.value.length);
+    }
+    this._drawCharts(this._main);
+    this.scrollTop = scroll;
+  }
+
+  _banners(inst) {
+    const out = [];
+    if (!inst.connected) out.push(`<div class="card banner bad">Not connected to TrueNAS. Showing the last data.</div>`);
+    if (inst.orphans) {
+      out.push(`<div class="card banner">${inst.orphans} entities no longer exist on TrueNAS.
+        <a href="/config/repairs" data-nav="/config/repairs">Review and remove them in Repairs</a></div>`);
+    }
+    return out.join("");
+  }
+
+  // ------------------------------------------------------------- fragments
+
+  _tile(label, value) {
+    return `<div class="card"><div class="label">${esc(label)}</div><div class="big">${esc(value)}</div></div>`;
+  }
+
+  _pill(text, tone) {
+    return `<span class="pill ${tone}">${esc(text)}</span>`;
+  }
+
+  _meter(percent) {
+    const p = Math.max(0, Math.min(100, Number(percent) || 0));
+    const tone = p >= 90 ? "bad" : p >= 80 ? "warn" : "";
+    return `<div class="meter"><i class="${tone}" style="width:${p}%"></i></div>`;
+  }
+
+  _button(label, kind, action, uid, { danger = false, disabled = false } = {}) {
+    const busy = this._busy.has(`${kind}.${uid ?? ""}`);
+    return `<button class="act ${danger ? "danger" : ""}" data-kind="${kind}" data-action="${action}"
+      data-uid="${esc(uid ?? "")}" ${disabled || busy ? "disabled" : ""}>${busy ? "Working…" : label}</button>`;
+  }
+
+  _temp(celsius) {
+    const n = Number(celsius);
+    if (!n) return "—";
+    const unit = this._hass?.config?.unit_system?.temperature || "°C";
+    return `${num(unit === "°F" ? n * 1.8 + 32 : n, 0)} ${unit}`;
+  }
+
+  _rangePicker() {
+    return `<div class="seg" role="group" aria-label="Graph range">${Object.keys(RANGES)
+      .map((r) => `<button data-range="${r}" aria-pressed="${r === this._range}">${r}</button>`)
+      .join("")}</div>`;
+  }
+
+  // series: [{ id: entity_id, label }]
+  _chart(title, series) {
+    const shown = series.filter((s) => s.id);
+    if (!shown.length) return "";
+    return `<div class="card"><div class="name">${esc(title)}</div>
+      <div class="chart" data-series="${esc(JSON.stringify(shown))}"></div></div>`;
+  }
+
+  // ------------------------------------------------------------------ tabs
+
+  _overview(inst) {
+    const s = inst.system;
+    const e = inst.entities;
+    const alerts = inst.alert
+      .map((a) => `<div class="card banner ${["CRITICAL", "ERROR", "ALERT", "EMERGENCY"].includes(a.level) ? "bad" : ""}">
+        <div class="label">${esc(a.level)}</div>${esc(String(a.message).replace(/<[^>]+>/g, " "))}</div>`)
+      .join("");
+
+    return `
+      <div class="tiles">
+        ${this._tile("Host", s.hostname)}
+        ${this._tile("Version", s.version)}
+        ${this._tile("Uptime", since(s.uptimeEpoch))}
+        ${this._tile("CPU", `${num(s.cpu_usage)} %`)}
+        ${this._tile("Memory", `${num(s["memory-usage_percent"], 0)} %`)}
+        ${this._tile("CPU temperature", this._temp(s.cpu_temperature))}
+        ${this._tile("Load 1 / 5 / 15 min", [s.load_shortterm, s.load_midterm, s.load_longterm].map((v) => num(v)).join(" / "))}
+        ${this._tile("ZFS cache", bytes(s["cache_size-arc_value"]))}
+      </div>
+      ${alerts ? `<h2>Alerts</h2>${alerts}` : ""}
+      <h2>Pools</h2>
+      <div class="grid">${inst.pool.map((p) => this._poolCard(p, false)).join("")}</div>
+      <h2>History</h2>
+      <div class="toolbar">${this._rangePicker()}</div>
+      <div class="grid">
+        ${this._chart("CPU usage", [{ id: e.cpu, label: "CPU" }])}
+        ${this._chart("Memory usage", [{ id: e.memory, label: "Memory" }])}
+        ${this._chart("CPU temperature", [{ id: e.temperature, label: "Temperature" }])}
+        ${this._chart("Load", [{ id: e.load, label: "Load" }])}
+        ${inst.interface
+          .map((i) => this._chart(`Network ${i.name}`, [{ id: i.rx_entity, label: "Received" }, { id: i.tx_entity, label: "Sent" }]))
+          .join("")}
+      </div>
+      <h2>Alert webhook</h2>
+      <div class="card">
+        <div class="label">In TrueNAS, add an alert service of type Slack (System, Alert Settings) with this URL, and
+          alerts reach Home Assistant at once as the <b>truenas_webhook</b> event. Treat the URL like a password.</div>
+        <input readonly value="${esc(inst.webhook_url)}" aria-label="Webhook URL" style="width:100%;margin-top:8px">
+      </div>
+      <h2>Power</h2>
+      <div class="card">
+        <div class="label">Restarting or shutting down the NAS also stops everything running on it.</div>
+        <div class="actions">
+          ${this._button("Reboot", "system", "reboot", null, { danger: true })}
+          ${this._button("Shut down", "system", "shutdown", null, { danger: true })}
+        </div>
+      </div>`;
+  }
+
+  _poolCard(pool, controls) {
+    const used = pool.total - pool.available;
+    return `<div class="card">
+      <div class="row"><div class="grow name">${esc(pool.name)}</div>
+        ${this._pill(pool.status, pool.healthy ? "good" : "bad")}</div>
+      ${this._meter(pool.usage)}
+      <div class="label">${bytes(used)} of ${bytes(pool.total)} used (${num(pool.usage, 0)} %) · ${bytes(pool.available)} free</div>
+      <div class="label">Last scrub: ${esc(pool.scrub_state)} ${pool.scrub_end ? `· ${when(pool.scrub_end)}` : ""}</div>
+      ${controls && pool.name !== "boot-pool"
+        ? `<div class="actions">${this._button("Scrub now", "pool", "scrub", pool.uid)}</div>`
+        : ""}
+    </div>`;
+  }
+
+  _storage(inst) {
+    const datasets = [...inst.dataset].sort((a, b) => a.name.localeCompare(b.name));
+    return `
+      <h2>Pools</h2>
+      <div class="grid">${inst.pool.map((p) => this._poolCard(p, true)).join("")}</div>
+      <h2>Free space</h2>
+      <div class="toolbar">${this._rangePicker()}</div>
+      <div class="grid">${inst.pool.map((p) => this._chart(p.name, [{ id: p.free_entity, label: "Free" }])).join("")}</div>
+      <h2>Disks</h2>
+      <div class="grid">${inst.disk
+        .map((d) => `<div class="card">
+          <div class="row"><div class="grow"><div class="name">${esc(d.name)}</div>
+            <div class="label">${esc(d.model)} · ${bytes(d.size)}</div></div>
+            <div class="big">${this._temp(d.temperature)}</div></div>
+          <div class="actions"><button class="act" data-graph="${esc(d.temperature_entity)}" data-title="${esc(d.name)} temperature"
+            ${d.temperature_entity ? "" : "disabled"}>Graph</button></div></div>`)
+        .join("")}</div>
+      <h2>Datasets</h2>
+      <div class="toolbar"><input id="search" type="search" placeholder="Filter datasets" value="${esc(this._search)}"></div>
+      <div class="grid">${datasets
+        .map((d) => `<div class="card" data-match="${esc(d.name.toLowerCase())}">
+          <div class="name">${esc(d.name)}</div>
+          <div class="label">${bytes(d.used)} used · ${bytes(d.available)} available</div>
+          <div class="actions">
+            <button class="act" data-graph="${esc(d.used_entity)}" data-title="${esc(d.name)} used"
+              ${d.used_entity ? "" : "disabled"}>Graph</button>
+            ${this._button("Snapshot", "dataset", "snapshot", d.uid)}
+          </div></div>`)
+        .join("")}</div>`;
+  }
+
+  _apps(inst) {
+    const apps = [...inst.app].sort((a, b) => a.name.localeCompare(b.name));
+    const updates = apps.filter((a) => a.update_available).length;
+    return `
+      <div class="toolbar"><input id="search" type="search" placeholder="Filter ${apps.length} apps" value="${esc(this._search)}">
+        ${updates ? this._pill(`${updates} update${updates > 1 ? "s" : ""}`, "warn") : ""}</div>
+      <div class="grid">${apps
+        .map((a) => {
+          const running = a.state === "RUNNING";
+          const tone = running ? "good" : a.state === "CRASHED" ? "bad" : a.state === "STOPPED" ? "idle" : "warn";
+          const portal = /^https?:\/\//.test(a.portal) ? a.portal : "";
+          return `<div class="card" data-match="${esc(a.name.toLowerCase())}">
+            <div class="row"><div class="grow"><div class="name">${esc(a.name)}</div>
+              <div class="label">${esc(a.human_version)}</div></div>${this._pill(a.state, tone)}</div>
+            <div class="actions">
+              ${running || a.state === "CRASHED" || a.state === "DEPLOYING"
+                ? this._button("Stop", "app", "stop", a.uid, { danger: true })
+                : this._button("Start", "app", "start", a.uid)}
+              ${running || a.state === "CRASHED" ? this._button("Restart", "app", "restart", a.uid) : ""}
+              ${a.update_available ? this._button("Update", "app", "update", a.uid, { disabled: !running }) : ""}
+              ${portal ? `<a href="${esc(portal)}" target="_blank" rel="noopener noreferrer"><button class="act">Open</button></a>` : ""}
+            </div></div>`;
+        })
+        .join("") || `<div class="empty">No apps.</div>`}</div>`;
+  }
+
+  _tasks(inst) {
+    const group = (title, kind, items, label, detail, { abort = false } = {}) => {
+      if (!items.length) return "";
+      return `<h2>${title}</h2><div class="grid">${items
+        .map((t) => {
+          const state = t.state && t.state !== "unknown" ? t.state : "Not run";
+          const running = ["RUNNING", "WAITING"].includes(state);
+          const tone = ["SUCCESS", "FINISHED"].includes(state) ? "good"
+            : ["FAILED", "ERROR"].includes(state) ? "bad" : running ? "warn" : "idle";
+          return `<div class="card">
+            <div class="row"><div class="grow name">${esc(label(t))}</div>${this._pill(state, tone)}</div>
+            <div class="label">${esc(detail(t))}</div>
+            ${running && t.job_percent ? this._meter(t.job_percent).replace(/ class="(bad|warn)"/, "") : ""}
+            <div class="actions">${running && abort
+              ? this._button("Abort", kind, "abort", t.uid, { danger: true })
+              : this._button("Run now", kind, "run", t.uid, { disabled: running })}
+              ${t.enabled ? "" : this._pill("Schedule disabled", "idle")}</div></div>`;
+        })
+        .join("")}</div>`;
+    };
+    const finished = (t) => `Last finished ${when(t.time_finished)}`;
+    return (
+      group("Cloud sync", "cloudsync", inst.cloudsync, (t) => t.description, finished, { abort: true }) +
+      group("Rsync", "rsynctask", inst.rsynctask, (t) => t.name, finished, { abort: true }) +
+      group("Replication", "replication", inst.replication, (t) => t.name, finished) +
+      group("Snapshot tasks", "snapshottask", inst.snapshottask, (t) => t.dataset, (t) => `Last run ${when(t.datetime)}`) ||
+      `<div class="empty">No tasks.</div>`
+    );
+  }
+
+  _services(inst) {
+    const services = [...inst.service].sort((a, b) => a.service.localeCompare(b.service));
+    return `
+      <h2>Virtual machines</h2>
+      <div class="grid">${inst.vm
+        .map((v) => `<div class="card">
+          <div class="row"><div class="grow"><div class="name">${esc(v.name)}</div>
+            <div class="label">${esc(v.cpu)} vCPU · ${esc(v.memory)} GiB${v.autostart ? " · autostart" : ""}</div></div>
+            ${this._pill(v.status, v.running ? "good" : "idle")}</div>
+          <div class="actions">${v.running
+            ? this._button("Stop", "vm", "stop", v.uid, { danger: true }) + this._button("Restart", "vm", "restart", v.uid, { danger: true })
+            : this._button("Start", "vm", "start", v.uid)}</div></div>`)
+        .join("") || `<div class="empty">No virtual machines.</div>`}</div>
+      <h2>Services</h2>
+      <div class="grid">${services
+        .map((s) => `<div class="card">
+          <div class="row"><div class="grow"><div class="name">${esc(s.service)}</div>
+            <div class="label">${s.enable ? "Starts at boot" : "Manual start"}</div></div>
+            ${this._pill(s.state, s.running ? "good" : "idle")}</div>
+          <div class="actions">${s.running
+            ? this._button("Stop", "service", "stop", s.uid, { danger: true }) + this._button("Restart", "service", "restart", s.uid)
+            : this._button("Start", "service", "start", s.uid)}</div></div>`)
+        .join("")}</div>`;
+  }
+
+  _filter() {
+    const q = this._search.trim().toLowerCase();
+    this._main.querySelectorAll("[data-match]").forEach((el) => {
+      el.hidden = q !== "" && !el.dataset.match.includes(q);
+    });
+  }
+
+  // ---------------------------------------------------------------- charts
+
+  _statistics(ids) {
+    const range = RANGES[this._range];
+    const key = `${this._range}|${ids.join(",")}`;
+    const cached = this._charts.get(key);
+    if (cached && Date.now() - cached.at < CHART_TTL) return cached;
+    const entry = { at: Date.now(), rows: cached?.rows };
+    entry.promise = this._hass
+      .callWS({
+        type: "recorder/statistics_during_period",
+        start_time: new Date(Date.now() - range.hours * 3600000).toISOString(),
+        statistic_ids: ids,
+        period: range.period,
+        types: ["mean"],
+      })
+      .then((rows) => (entry.rows = rows));
+    this._charts.set(key, entry);
+    return entry;
+  }
+
+  _drawCharts(root) {
+    root.querySelectorAll(".chart").forEach((el) => {
+      const series = JSON.parse(el.dataset.series);
+      const entry = this._statistics(series.map((s) => s.id));
+      // Draw cached data at once so live refreshes don't flash
+      if (entry.rows) this._plot(el, series, entry.rows);
+      else el.innerHTML = `<div class="empty">Loading…</div>`;
+      entry.promise
+        .then((rows) => el.isConnected && this._plot(el, series, rows))
+        .catch((err) => (el.innerHTML = `<div class="empty">No history: ${esc(err?.message || err)}</div>`));
+    });
+  }
+
+  _plot(el, series, rows) {
+    const lines = series.map((s, i) => ({
+      label: s.label,
+      color: series.length > 1 ? SERIES_COLORS[i] : "var(--primary-color)",
+      unit: this._hass.states[s.id]?.attributes.unit_of_measurement || "",
+      points: (rows[s.id] || [])
+        .filter((r) => r.mean !== null && r.mean !== undefined)
+        .map((r) => [new Date(r.start).getTime(), r.mean]),
+    }));
+    const all = lines.flatMap((l) => l.points);
+    if (all.length < 2) {
+      el.innerHTML = `<div class="empty">Not enough history yet.</div>`;
+      return;
+    }
+    const xs = all.map((p) => p[0]);
+    const ys = all.map((p) => p[1]);
+    const [x0, x1] = [Math.min(...xs), Math.max(...xs)];
+    let [y0, y1] = [Math.min(...ys), Math.max(...ys)];
+    const pad = (y1 - y0) * 0.1 || Math.abs(y1) * 0.05 || 1;
+    y0 = Math.max(0, y0 - pad);
+    y1 += pad;
+    const x = (t) => ((t - x0) / (x1 - x0 || 1)) * 100;
+    const y = (v) => 100 - ((v - y0) / (y1 - y0)) * 100;
+    const unit = lines[0].unit;
+    const latest = () =>
+      lines
+        .map((l) => `${lines.length > 1 ? `<span class="key" style="background:${l.color}"></span>${esc(l.label)} ` : ""}${
+          l.points.length ? `${num(l.points.at(-1)[1], 2)} ${esc(l.unit)}` : "—"}`)
+        .join(" ");
+
+    el.innerHTML = `<div class="readout">${latest()}</div>
+      <div class="axis"><span>max ${num(y1, 1)} ${esc(unit)}</span></div>
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="${esc(lines.map((l) => l.label).join(", "))} history">
+        <line x1="0" y1="100" x2="100" y2="100" stroke="var(--divider-color)" vector-effect="non-scaling-stroke"/>
+        ${lines
+          .map((l) => `<polyline fill="none" stroke="${l.color}" stroke-width="2" stroke-linejoin="round"
+            vector-effect="non-scaling-stroke" points="${l.points.map((p) => `${x(p[0]).toFixed(2)},${y(p[1]).toFixed(2)}`).join(" ")}"/>`)
+          .join("")}
+      </svg>
+      <div class="axis"><span>${when(x0)}</span><span>min ${num(y0, 1)}</span><span>${when(x1)}</span></div>
+      <div class="cross" hidden></div>`;
+
+    const svg = el.querySelector("svg");
+    const cross = el.querySelector(".cross");
+    const readout = el.querySelector(".readout");
+    svg.onpointermove = svg.onpointerdown = (ev) => {
+      const box = svg.getBoundingClientRect();
+      const t = x0 + ((ev.clientX - box.left) / box.width) * (x1 - x0);
+      const nearest = (points) =>
+        points.reduce((best, p) => (!best || Math.abs(p[0] - t) < Math.abs(best[0] - t) ? p : best), null);
+      const first = nearest(lines.find((l) => l.points.length).points);
+      readout.innerHTML = `${when(first[0])}: ${lines
+        .map((l) => {
+          const p = nearest(l.points);
+          return `${lines.length > 1 ? `<span class="key" style="background:${l.color}"></span>` : ""}${p ? num(p[1], 2) : "—"} ${esc(l.unit)}`;
+        })
+        .join(" ")}`;
+      cross.hidden = false;
+      cross.style.left = `${(x(first[0]) / 100) * box.width}px`;
+      cross.style.top = `${svg.offsetTop}px`;
+      cross.style.height = `${box.height}px`;
+    };
+    svg.onpointerleave = () => {
+      cross.hidden = true;
+      readout.innerHTML = latest();
+    };
+  }
+
+  // --------------------------------------------------------------- actions
+
+  _onClick(ev) {
+    const el = ev.composedPath().find((n) => n instanceof HTMLElement && (n.tagName === "BUTTON" || n.dataset.nav));
+    if (!el) return;
+    const d = el.dataset;
+    if (d.nav) {
+      ev.preventDefault();
+      history.pushState(null, "", d.nav);
+      window.dispatchEvent(new CustomEvent("location-changed"));
+    } else if (d.tab) {
+      this._tab = d.tab;
+      this._search = "";
+      localStorage.setItem("truenas.tab", d.tab);
+      this._render();
+      this.scrollTop = 0;
+    } else if (d.range) {
+      this._range = d.range;
+      localStorage.setItem("truenas.range", d.range);
+      if (this._dialog.open) this._showGraph(this._graph.id, this._graph.title);
+      this._render();
+    } else if (d.graph) {
+      this._showGraph(d.graph, d.title);
+    } else if (d.close !== undefined) {
+      this._dialog.close();
+    } else if (d.kind) {
+      this._confirm(d.kind, d.action, d.uid);
+    }
+  }
+
+  _showGraph(id, title) {
+    this._graph = { id, title };
+    this._dialog.innerHTML = `<h3>${esc(title)}</h3><div class="toolbar">${this._rangePicker()}</div>
+      <div class="chart" data-series="${esc(JSON.stringify([{ id, label: title }]))}"></div>
+      <div class="actions"><button class="act" data-close>Close</button></div>`;
+    if (!this._dialog.open) this._dialog.showModal();
+    this._drawCharts(this._dialog);
+  }
+
+  _confirm(kind, action, uid) {
+    const inst = this._inst;
+    const item = kind === "system" ? null : inst[kind].find((i) => i.uid === uid);
+    if (kind !== "system" && !item) return;
+    const name = item
+      ? item.description && kind === "cloudsync" ? item.description : item.name || item.service || item.dataset
+      : inst.system.hostname;
+    const verbs = { start: "Start", stop: "Stop", restart: "Restart", update: "Update", run: "Run", abort: "Abort",
+      snapshot: "Take a snapshot of", scrub: "Scrub", reboot: "Reboot", shutdown: "Shut down" };
+    const notes = [];
+    const danger = ["stop", "abort", "reboot", "shutdown"].includes(action) || (kind === "vm" && action === "restart");
+    if (kind === "system") notes.push("Every app, VM and share on this NAS goes down, including Home Assistant if it runs here.");
+    if (action === "shutdown") notes.push("You will need to power it on by hand.");
+    if (kind === "vm" && action !== "start") notes.push("If this VM runs Home Assistant, this page and all automations stop.");
+    if (kind === "app" && action === "update") notes.push(`Upgrades to ${item.latest_version}.`);
+    if (kind === "app" && action === "restart") notes.push("The app's containers are redeployed.");
+
+    // Host power needs the hostname typed, so a stray tap can't do it
+    const typed = kind === "system";
+    this._dialog.innerHTML = `<h3>${verbs[action]} ${esc(name)}?</h3>
+      ${notes.map((n) => `<p>${esc(n)}</p>`).join("")}
+      ${typed ? `<label>Type <b>${esc(name)}</b> to confirm<input autocomplete="off" autocapitalize="off"></label>` : ""}
+      <div class="actions"><button class="act" data-close>Cancel</button>
+        <button class="act solid ${danger ? "danger" : ""}" id="ok" ${typed ? "disabled" : ""}>${verbs[action].split(" ")[0]}</button></div>`;
+    const ok = this._dialog.querySelector("#ok");
+    const input = this._dialog.querySelector("input");
+    if (input) input.oninput = () => (ok.disabled = input.value.trim().toLowerCase() !== String(name).toLowerCase());
+    ok.onclick = (ev) => {
+      ev.stopPropagation();
+      this._dialog.close();
+      this._run(inst.entry_id, kind, action, uid, name);
+    };
+    this._dialog.showModal();
+  }
+
+  async _run(entryId, kind, action, uid, name) {
+    const key = `${kind}.${uid ?? ""}`;
+    this._busy.add(key);
+    this._render();
+    try {
+      await this._hass.callWS({
+        type: "truenas/action",
+        entry_id: entryId,
+        kind,
+        action,
+        ...(uid ? { uid } : {}),
+      });
+      this._notify(`${name}: ${action} sent to TrueNAS`);
+    } catch (err) {
+      this._notify(`${name}: ${err?.message || err}`);
+    } finally {
+      this._busy.delete(key);
+      this._render();
+    }
+  }
+
+  _notify(message) {
+    clearTimeout(this._toastTimer);
+    this._toast.textContent = message;
+    this._toast.hidden = false;
+    this._toastTimer = setTimeout(() => (this._toast.hidden = true), 6000);
+  }
+}
+
+if (!customElements.get("truenas-panel")) customElements.define("truenas-panel", TrueNASPanel);
