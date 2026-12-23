@@ -10,7 +10,7 @@ dataset storage with graphs, apps, tasks, services and VMs.
 
 ### Alert webhook
 
-Copy the URL from the bottom of the panel's Overview tab. In TrueNAS, add an alert
+Copy the URL from the panel's **Settings** tab. In TrueNAS, add an alert
 service of type **Slack** with that URL. Alerts then arrive as the `truenas_webhook`
 event, with `instance`, `title`, `message` and `level`. Scripts can post
 `{"title": "...", "message": "...", "level": "..."}` to the same URL. The webhook only

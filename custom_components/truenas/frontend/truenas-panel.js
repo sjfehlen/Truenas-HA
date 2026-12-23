@@ -3,11 +3,13 @@
 // removed apps, datasets and tasks appear on their own. No external imports.
 
 const TABS = [
-  ["overview", "Overview", "mdi:nas"],
+  ["overview", "Overview", "mdi:view-dashboard"],
+  ["system", "System", "mdi:nas"],
   ["storage", "Storage", "mdi:database"],
   ["apps", "Apps", "mdi:apps"],
   ["tasks", "Tasks", "mdi:sync"],
   ["services", "Services & VMs", "mdi:cog"],
+  ["settings", "Settings", "mdi:tune"],
 ];
 
 const RANGES = {
@@ -71,6 +73,7 @@ nav { display:flex; overflow-x:auto; scrollbar-width:none; }
 nav button { flex:1 0 auto; background:none; border:0; border-bottom:3px solid transparent; color:inherit;
   opacity:.75; padding:10px 14px; min-height:44px; font:inherit; cursor:pointer; display:flex; gap:6px;
   align-items:center; justify-content:center; }
+nav button[hidden] { display:none; }
 nav button[aria-selected="true"] { opacity:1; border-bottom-color:currentColor; }
 main { padding:12px; max-width:1200px; margin:0 auto; padding-bottom:calc(32px + env(safe-area-inset-bottom)); }
 h2 { font-size:16px; font-weight:500; margin:20px 4px 8px; }
@@ -102,10 +105,16 @@ button.link { background:none; border:0; padding:0; font:inherit; color:inherit;
 .meter i.warn { background:var(--warning-color, #b26a00); } .meter i.bad { background:var(--error-color); }
 .banner { border-left:4px solid var(--warning-color, #b26a00); margin-bottom:8px; overflow-wrap:anywhere; }
 .banner.bad { border-left-color:var(--error-color); color:inherit; }
+.banner.good { border-left-color:var(--success-color, #2e7d32); color:inherit; }
+button.problem, button.stat { display:block; width:100%; font:inherit; color:inherit; text-align:left; cursor:pointer; }
+button.problem { border-left:4px solid var(--warning-color, #b26a00); }
+button.problem.bad { border-left-color:var(--error-color); }
+.stats { margin-top:12px; }
 .banner.info { border-left-color:var(--primary-color); }
 details summary { cursor:pointer; min-height:32px; font-weight:500; line-height:32px; }
 .item { border-top:1px solid var(--divider-color); padding:8px 0; }
 .label a { color:var(--primary-color); }
+.actions a { color:var(--primary-color); }
 .banner a { color:var(--primary-color); }
 .toolbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:12px; }
 .toolbar input { flex:1; min-width:160px; }
@@ -261,9 +270,12 @@ class TrueNASPanel extends HTMLElement {
 
   _render() {
     if (!this._main) return;
-    this.shadowRoot.querySelectorAll("nav button").forEach((b) =>
-      b.setAttribute("aria-selected", String(b.dataset.tab === this._tab))
-    );
+    const admin = Boolean(this._hass?.user?.is_admin);
+    if (this._hass && !admin && this._tab === "settings") this._tab = "overview";
+    this.shadowRoot.querySelectorAll("nav button").forEach((b) => {
+      b.setAttribute("aria-selected", String(b.dataset.tab === this._tab));
+      b.hidden = b.dataset.tab === "settings" && !admin;
+    });
 
     const all = this._data?.instances || [];
     const select = this.shadowRoot.querySelector("#instance");
@@ -356,11 +368,83 @@ class TrueNASPanel extends HTMLElement {
 
   // ------------------------------------------------------------------ tabs
 
+  // What is wrong right now, apart from TrueNAS's own alerts
+  _problems(inst) {
+    const out = [];
+    const add = (tab, text, tone = "bad") => out.push({ tab, text, tone });
+    inst.pool.filter((p) => !p.healthy).forEach((p) => add("storage", `Pool ${p.name} is ${p.status}`));
+    inst.pool.filter((p) => p.usage >= 80).forEach((p) =>
+      add("storage", `Pool ${p.name} is ${num(p.usage, 0)} % full`, p.usage >= 90 ? "bad" : "warn"));
+    inst.app.filter((a) => a.state === "CRASHED").forEach((a) => add("apps", `App ${a.name} crashed`));
+    this._allTasks(inst).filter((t) => ["FAILED", "ERROR"].includes(t.state)).forEach((t) =>
+      add("tasks", `${t.type} "${t.title}" failed`));
+    inst.vm.filter((v) => v.autostart && !v.running).forEach((v) =>
+      add("services", `VM ${v.name} should be running`, "warn"));
+    inst.service.filter((v) => v.enable && !v.running).forEach((v) =>
+      add("services", `Service ${v.service} starts at boot but is stopped`, "warn"));
+    return out;
+  }
+
+  _allTasks(inst) {
+    const of = (type, items, title) => items.map((t) => ({ type, title: title(t), state: t.state }));
+    return [
+      ...of("Cloud sync", inst.cloudsync, (t) => t.description),
+      ...of("Rsync", inst.rsynctask, (t) => t.name),
+      ...of("Replication", inst.replication, (t) => t.name),
+      ...of("Snapshot task", inst.snapshottask, (t) => t.dataset),
+    ];
+  }
+
+  // A count that opens its tab
+  _stat(tab, label, value, detail, tone = "") {
+    return `<button class="card stat" data-tab="${tab}"><div class="label">${esc(label)}</div>
+      <div class="big ${tone}">${esc(value)}</div><div class="label">${esc(detail)}</div></button>`;
+  }
+
   _overview(inst) {
+    const problems = this._problems(inst);
+    const serious = inst.alert.filter((a) => !["INFO", "NOTICE"].includes(a.level)).length;
+    const total = problems.length + serious;
+
+    const apps = inst.app;
+    const running = apps.filter((a) => a.state === "RUNNING").length;
+    const stopped = apps.filter((a) => a.state === "STOPPED").length;
+    const crashed = apps.filter((a) => a.state === "CRASHED").length;
+    const other = apps.length - running - stopped - crashed;
+    const updates = apps.filter((a) => a.update_available).length + (inst.system.update_available ? 1 : 0);
+    const tasks = this._allTasks(inst);
+    const failed = tasks.filter((t) => ["FAILED", "ERROR"].includes(t.state)).length;
+    const busy = tasks.filter((t) => ["RUNNING", "WAITING"].includes(t.state)).length;
+    const healthy = inst.pool.filter((p) => p.healthy).length;
+    const vms = inst.vm.filter((v) => v.running).length;
+    const services = inst.service.filter((v) => v.running).length;
+
+    return `
+      <div class="card banner ${total ? "bad" : "good"}">
+        <div class="big">${total ? `${total} problem${total > 1 ? "s" : ""}` : "All good"}</div>
+        ${total ? "" : `<div class="label">No errors on ${esc(inst.system.hostname)}.</div>`}
+      </div>
+      ${problems
+        .map((p) => `<button class="card banner problem ${p.tone === "bad" ? "bad" : ""}" data-tab="${p.tab}">${esc(p.text)}</button>`)
+        .join("")}
+      <div class="tiles stats">
+        ${this._stat("apps", "Apps running", `${running} of ${apps.length}`,
+          [`${stopped} stopped`, crashed ? `${crashed} crashed` : "", other ? `${other} changing` : ""].filter(Boolean).join(" · "),
+          crashed ? "bad" : "")}
+        ${this._stat("apps", "Updates", updates, updates ? "available" : "up to date", updates ? "warn" : "")}
+        ${this._stat("storage", "Healthy pools", `${healthy} of ${inst.pool.length}`,
+          healthy < inst.pool.length ? "needs attention" : "no faults", healthy < inst.pool.length ? "bad" : "")}
+        ${this._stat("tasks", "Failed tasks", failed, `${busy} running · ${tasks.length} total`, failed ? "bad" : "")}
+        ${this._stat("services", "VMs running", `${vms} of ${inst.vm.length}`, `${inst.vm.length - vms} stopped`)}
+        ${this._stat("services", "Services running", `${services} of ${inst.service.length}`,
+          `${inst.service.length - services} stopped`)}
+      </div>
+      ${inst.alert.length ? `<h2>TrueNAS alerts</h2>${this._alerts(inst.alert)}` : ""}`;
+  }
+
+  _system(inst) {
     const s = inst.system;
     const e = inst.entities;
-    const alerts = this._alerts(inst.alert);
-
     return `
       <div class="tiles">
         ${this._tile("Host", s.hostname)}
@@ -372,9 +456,6 @@ class TrueNASPanel extends HTMLElement {
         ${this._tile("Load 1 / 5 / 15 min", [s.load_shortterm, s.load_midterm, s.load_longterm].map((v) => num(v)).join(" / "))}
         ${this._tile("ZFS cache", bytes(s["cache_size-arc_value"]))}
       </div>
-      ${alerts ? `<h2>Alerts</h2>${alerts}` : ""}
-      <h2>Pools</h2>
-      <div class="grid">${inst.pool.map((p) => this._poolCard(p, false)).join("")}</div>
       <h2>History</h2>
       <div class="toolbar">${this._rangePicker()}</div>
       <div class="grid">
@@ -386,24 +467,31 @@ class TrueNASPanel extends HTMLElement {
           .map((i) => this._chart(`Network ${i.name}`, [{ id: i.rx_entity, label: "Received" }, { id: i.tx_entity, label: "Sent" }]))
           .join("")}
       </div>
-${this._hass.user?.is_admin ? this._adminCards(inst) : ""}`;
+      ${this._hass.user?.is_admin
+        ? `<h2>Power</h2>
+          <div class="card">
+            <div class="label">Restarting or shutting down the NAS also stops everything running on it.</div>
+            <div class="actions">
+              ${this._button("Reboot", "system", "reboot", null, { danger: true })}
+              ${this._button("Shut down", "system", "shutdown", null, { danger: true })}
+            </div>
+          </div>`
+        : ""}`;
   }
 
-  _adminCards(inst) {
+  _settings(inst) {
+    const config = "/config/integrations/integration/truenas";
     return `
+      <h2>Monitoring and access</h2>
+      <div class="card">
+        <div class="label">Pick which datasets are monitored, and whether only admins can open this panel.</div>
+        <div class="actions"><a href="${config}" data-nav="${config}">Open the TrueNAS integration, then Configure</a></div>
+      </div>
       <h2>Alert webhook</h2>
       <div class="card">
         <div class="label">In TrueNAS, add an alert service of type Slack (System, Alert Settings) with this URL, and
           alerts reach Home Assistant at once as the <b>truenas_webhook</b> event. Treat the URL like a password.</div>
         <input readonly value="${esc(inst.webhook_url)}" aria-label="Webhook URL" style="width:100%;margin-top:8px">
-      </div>
-      <h2>Power</h2>
-      <div class="card">
-        <div class="label">Restarting or shutting down the NAS also stops everything running on it.</div>
-        <div class="actions">
-          ${this._button("Reboot", "system", "reboot", null, { danger: true })}
-          ${this._button("Shut down", "system", "shutdown", null, { danger: true })}
-        </div>
       </div>`;
   }
 
