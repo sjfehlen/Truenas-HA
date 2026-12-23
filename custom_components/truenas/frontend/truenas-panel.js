@@ -438,7 +438,7 @@ class TrueNASPanel extends HTMLElement {
   _banners(inst) {
     const out = [];
     if (!inst.connected) out.push(`<div class="card banner bad">Not connected to TrueNAS. Showing the last data.</div>`);
-    if (inst.orphans && this._hass.user?.is_admin) {
+    if (inst.orphans && this._hass.user?.is_admin && ["overview", "settings"].includes(this._tab)) {
       out.push(`<div class="card banner">${inst.orphans} entities no longer exist on TrueNAS.
         <a href="/config/repairs" data-nav="/config/repairs">Review and remove them in Repairs</a></div>`);
     }

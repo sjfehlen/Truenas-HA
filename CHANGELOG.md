@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Tasks has Cron, Cloud, Rsync, Replication and Snapshots pages. A red dot marks a page
   with a failed task, and the tab opens there.
+- The notice about entities that no longer exist shows only on Overview and settings.
 
 ### Fixed
 - Reopening the panel keeps the page you were on inside Storage and System.
