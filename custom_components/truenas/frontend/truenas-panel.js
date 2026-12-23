@@ -102,6 +102,9 @@ button.link { background:none; border:0; padding:0; font:inherit; color:inherit;
 .meter i.warn { background:var(--warning-color, #b26a00); } .meter i.bad { background:var(--error-color); }
 .banner { border-left:4px solid var(--warning-color, #b26a00); margin-bottom:8px; overflow-wrap:anywhere; }
 .banner.bad { border-left-color:var(--error-color); color:inherit; }
+.banner.info { border-left-color:var(--primary-color); }
+details summary { cursor:pointer; min-height:32px; font-weight:500; line-height:32px; }
+.item { border-top:1px solid var(--divider-color); padding:8px 0; }
 .banner a { color:var(--primary-color); }
 .toolbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:12px; }
 .toolbar input { flex:1; min-width:160px; }
@@ -137,6 +140,7 @@ class TrueNASPanel extends HTMLElement {
     this._selected = null;
     this._search = "";
     this._busy = new Set();
+    this._open = new Set();
     this._charts = new Map();
     this._unsub = null;
     this._connection = null;
@@ -234,6 +238,10 @@ class TrueNASPanel extends HTMLElement {
     });
     // error events don't bubble, so listen while capturing
     this._main.addEventListener("error", (ev) => ev.target.tagName === "IMG" && ev.target.remove(), true);
+    this._main.addEventListener("toggle", (ev) => {
+      const group = ev.target.dataset?.group;
+      if (group) this._open[ev.target.open ? "add" : "delete"](group);
+    }, true);
     this._main.addEventListener("input", (ev) => {
       if (ev.target.id !== "search") return;
       this._search = ev.target.value;
@@ -350,10 +358,7 @@ class TrueNASPanel extends HTMLElement {
   _overview(inst) {
     const s = inst.system;
     const e = inst.entities;
-    const alerts = inst.alert
-      .map((a) => `<div class="card banner ${["CRITICAL", "ERROR", "ALERT", "EMERGENCY"].includes(a.level) ? "bad" : ""}">
-        <div class="label">${esc(a.level)}</div>${esc(String(a.message).replace(/<[^>]+>/g, " "))}</div>`)
-      .join("");
+    const alerts = this._alerts(inst.alert);
 
     return `
       <div class="tiles">
@@ -399,6 +404,37 @@ ${this._hass.user?.is_admin ? this._adminCards(inst) : ""}`;
           ${this._button("Shut down", "system", "shutdown", null, { danger: true })}
         </div>
       </div>`;
+  }
+
+  // Warnings and worse are listed one by one; info alerts are bundled by type
+  _alerts(alerts) {
+    const text = (a) => esc(String(a.message).replace(/<[^>]+>/g, " "));
+    const info = (a) => ["INFO", "NOTICE"].includes(a.level);
+    const single = alerts
+      .filter((a) => !info(a))
+      .map((a) => `<div class="card banner ${a.level === "WARNING" ? "" : "bad"}">
+        <div class="label">${esc(a.level)}</div>${text(a)}
+        <div class="actions">${this._button("Clear", "alert", "dismiss", a.uid)}</div></div>`)
+      .join("");
+
+    const groups = new Map();
+    alerts.filter(info).forEach((a) => groups.set(a.klass, [...(groups.get(a.klass) || []), a]));
+    const bundled = [...groups]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([klass, items]) => `<details class="card banner info" data-group="${esc(klass)}" ${this._open.has(klass) ? "open" : ""}>
+        <summary>${esc(this._klassName(klass))} (${items.length})</summary>
+        ${items
+          .map((a) => `<div class="row item"><div class="grow">${text(a)}</div>${this._button("Clear", "alert", "dismiss", a.uid)}</div>`)
+          .join("")}
+        ${items.length > 1 ? `<div class="actions">${this._button(`Clear all ${items.length}`, "alert_group", "dismiss", klass)}</div>` : ""}
+      </details>`)
+      .join("");
+    return single + bundled;
+  }
+
+  // "ScrubFinished" -> "Scrub Finished"
+  _klassName(klass) {
+    return String(klass).replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2");
   }
 
   _poolCard(pool, controls) {
@@ -677,13 +713,15 @@ ${this._hass.user?.is_admin ? this._adminCards(inst) : ""}`;
 
   _confirm(kind, action, uid) {
     const inst = this._inst;
-    const item = kind === "system" ? null : inst[kind].find((i) => i.uid === uid);
-    if (kind !== "system" && !item) return;
-    const name = item
-      ? item.description && kind === "cloudsync" ? item.description : item.name || item.service || item.dataset
-      : inst.system.hostname;
+    const whole = kind === "system" || kind === "alert_group";
+    const item = whole ? null : inst[kind].find((i) => i.uid === uid);
+    if (!whole && !item) return;
+    let name = inst.system.hostname;
+    if (kind === "alert_group") name = `all ${this._klassName(uid)} alerts`;
+    else if (kind === "alert") name = `this ${this._klassName(item.klass)} alert`;
+    else if (item) name = (kind === "cloudsync" && item.description) || item.name || item.service || item.dataset;
     const verbs = { start: "Start", stop: "Stop", restart: "Restart", update: "Update", run: "Run", abort: "Abort",
-      snapshot: "Take a snapshot of", scrub: "Scrub", reboot: "Reboot", shutdown: "Shut down" };
+      snapshot: "Take a snapshot of", dismiss: "Clear", scrub: "Scrub", reboot: "Reboot", shutdown: "Shut down" };
     const notes = [];
     const danger = ["stop", "abort", "reboot", "shutdown"].includes(action) || (kind === "vm" && action === "restart");
     if (kind === "system") notes.push("Every app, VM and share on this NAS goes down, including Home Assistant if it runs here.");

@@ -8,6 +8,9 @@ from homeassistant.helpers import config_validation as cv
 # Fired when TrueNAS posts to the webhook
 EVENT_WEBHOOK = "truenas_webhook"
 
+# Alert levels the panel bundles by type
+INFO_ALERT_LEVELS = ("INFO", "NOTICE")
+
 # Sent after every coordinator refresh so open panels redraw
 SIGNAL_UPDATED = "truenas_panel_updated"
 

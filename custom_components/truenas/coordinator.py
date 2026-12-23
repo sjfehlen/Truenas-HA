@@ -157,6 +157,8 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
 
         self.ds["alert"] = {
             alert.get("uuid"): {
+                "id": alert.get("uuid"),
+                "klass": alert.get("klass") or "Other",
                 "level": alert.get("level", ""),
                 "message": alert.get("formatted") or alert.get("text", ""),
             }

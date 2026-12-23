@@ -8,6 +8,8 @@ from datetime import datetime
 
 from homeassistant.exceptions import HomeAssistantError
 
+from .const import INFO_ALERT_LEVELS
+
 # (kind, action) -> (API method, params builder). The builder gets the item.
 ACTIONS = {
     ("app", "start"): ("app.start", lambda i: [i["id"]]),
@@ -34,6 +36,7 @@ ACTIONS = {
         ],
     ),
     ("pool", "scrub"): ("pool.scrub.run", lambda i: [i["name"], 0]),
+    ("alert", "dismiss"): ("alert.dismiss", lambda i: [i["id"]]),
     ("system", "reboot"): ("system.reboot", lambda i: ["Home Assistant panel"]),
     ("system", "shutdown"): ("system.shutdown", lambda i: ["Home Assistant panel"]),
 }
@@ -64,6 +67,19 @@ def run_action(coordinator, kind: str, action: str, uid: str | None) -> None:
 
     Jobs that fail within a few seconds are reported; longer ones keep running.
     """
+    # Every info alert of one type; uid is the type
+    if (kind, action) == ("alert_group", "dismiss"):
+        ids = [
+            alert["id"]
+            for alert in list(coordinator.ds["alert"].values())
+            if alert["klass"] == uid and alert["level"] in INFO_ALERT_LEVELS
+        ]
+        if not ids:
+            raise HomeAssistantError("Those alerts are already cleared")
+        for alert_id in ids:
+            _call(coordinator.api, "alert.dismiss", [alert_id])
+        return
+
     if (kind, action) not in ACTIONS:
         raise HomeAssistantError(f"Unknown action {kind}.{action}")
 

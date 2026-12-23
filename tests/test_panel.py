@@ -159,3 +159,27 @@ async def test_admin_only_setting(hass, nas, hass_ws_client, hass_read_only_acce
         pass
     assert reply["error"]["code"] == "unauthorized"
     assert not any(method == "system.reboot" for method, _ in nas.calls)
+
+
+async def test_dismiss_alerts(hass, nas, hass_ws_client):
+    def alert(uuid, klass, level):
+        return {"uuid": uuid, "klass": klass, "level": level, "formatted": uuid, "dismissed": False}
+
+    nas.data["alert.list"] = [
+        alert("a", "ScrubFinished", "INFO"),
+        alert("b", "ScrubFinished", "INFO"),
+        alert("c", "ScrubFinished", "CRITICAL"),
+        alert("d", "Other", "INFO"),
+    ]
+    entry, _ = await setup(hass)
+    client = await hass_ws_client(hass)
+
+    async def act(msg_id, kind, uid):
+        await client.send_json({"id": msg_id, "type": "truenas/action", "entry_id": entry.entry_id,
+                                "kind": kind, "action": "dismiss", "uid": uid})
+        return await client.receive_json()
+
+    assert (await act(1, "alert_group", "ScrubFinished"))["success"]
+    assert [p for m, p in nas.calls if m == "alert.dismiss"] == [["a"], ["b"]]
+    assert (await act(2, "alert", "c"))["success"]
+    assert ("alert.dismiss", ["c"]) in nas.calls
