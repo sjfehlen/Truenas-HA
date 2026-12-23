@@ -744,7 +744,10 @@ class TrueNASPanel extends HTMLElement {
   }
 
   _services(inst) {
-    const services = [...inst.service].sort((a, b) => a.service.localeCompare(b.service));
+    // Disabled services (not started at boot, or off on purpose) show only while running
+    const services = inst.service
+      .filter((s) => s.running || (s.enable && !s.ignored))
+      .sort((a, b) => a.service.localeCompare(b.service));
     return `
       <h2>Virtual machines</h2>
       <div class="grid">${inst.vm

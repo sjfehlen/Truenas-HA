@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Datasets on the Storage tab are grouped under their parents in folders that open and
   close. Filtering opens the folders that have a match.
+- Disabled services are hidden while stopped: those that don't start at boot, and those
+  listed as off on purpose.
 
 ## [2.6.1] - 2026-12-23
 
