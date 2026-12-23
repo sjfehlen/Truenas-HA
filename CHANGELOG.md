@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Roll back** on each catalog app returns it to an earlier version. Data is not rolled back.
 - SMB and NFS shares on the Storage tab.
+- A **Disk health** tab with temperature and ZFS error counts for each disk, plus SMART
+  results, bad sectors and SSD wear if you add your Scrutiny address under Configure.
+  Disks moved here from Storage, and disk faults are flagged and notified.
 - Cron jobs on the Tasks tab with their schedule, last result and **Run now**. Failures
   are flagged and notified like other tasks. Disabled jobs can't be run from here.
 - A **Send problems to** setting under Configure pushes new problems to your phone, and

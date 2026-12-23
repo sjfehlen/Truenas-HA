@@ -6,6 +6,7 @@ const TABS = [
   ["overview", "Overview", "mdi:view-dashboard"],
   ["system", "System", "mdi:nas"],
   ["storage", "Storage", "mdi:database"],
+  ["disks", "Disk health", "mdi:harddisk"],
   ["apps", "Apps", "mdi:apps"],
   ["tasks", "Tasks", "mdi:sync"],
   ["services", "Services & VMs", "mdi:cog"],
@@ -389,6 +390,8 @@ class TrueNASPanel extends HTMLElement {
     inst.pool.filter((p) => !p.healthy).forEach((p) => add("storage", `Pool ${p.name} is ${p.status}`));
     inst.pool.filter((p) => p.usage >= 80).forEach((p) =>
       add("storage", `Pool ${p.name} is ${num(p.usage, 0)} % full`, p.usage >= 90 ? "bad" : "warn"));
+    inst.disk.filter((d) => d.health?.reasons?.length).forEach((d) =>
+      add("disks", `Disk ${d.name}: ${d.health.reasons.join(", ")}`, d.health.level === "bad" ? "bad" : "warn"));
     inst.app.filter((a) => a.state === "CRASHED").forEach((a) => add("apps", `App ${a.name} crashed`));
     this._allTasks(inst).filter((t) => ["FAILED", "ERROR"].includes(t.state)).forEach((t) =>
       add("tasks", `${t.type} "${t.title}" failed`));
@@ -697,6 +700,53 @@ class TrueNASPanel extends HTMLElement {
       .join("")}</div>`;
   }
 
+  _disks(inst) {
+    const order = { bad: 0, warn: 1, good: 2 };
+    const level = (d) => d.health?.level || "good";
+    const disks = [...inst.disk].sort((a, b) => order[level(a)] - order[level(b)] || a.name.localeCompare(b.name));
+    if (!disks.length) return `<div class="empty">No disks.</div>`;
+    const bad = disks.filter((d) => level(d) !== "good").length;
+    const source = !inst.scrutiny
+      ? `<p class="label">Temperatures and errors come from TrueNAS. If you run Scrutiny, you can add its address under <b>Configure</b> for SMART details too.</p>`
+      : inst.scrutiny.reachable
+        ? `<p class="label">SMART results from <a href="${esc(inst.scrutiny.url)}" target="_blank" rel="noopener noreferrer">Scrutiny</a>.</p>`
+        : `<div class="card banner">Can't reach Scrutiny. SMART results may be old or missing.</div>`;
+    return `<div class="card banner ${bad ? "" : "good"}"><div class="big">${bad ? `${bad} disk${bad > 1 ? "s need" : " needs"} a look` : "All disks healthy"}</div></div>
+      ${source}
+      <div class="grid">${disks.map((d) => this._diskCard(d, Boolean(inst.scrutiny))).join("")}</div>`;
+  }
+
+  _diskCard(d, scrutiny) {
+    const { zfs, smart, reasons = [], level = "good" } = d.health || {};
+    const facts = [];
+    const add = (label, value) => value !== undefined && value !== null && facts.push(`<div class="row"><span class="grow label">${label}</span><span>${esc(value)}</span></div>`);
+    if (zfs) {
+      add("Pool", zfs.pool);
+      add("ZFS errors (read / write / checksum)", `${zfs.read_errors} / ${zfs.write_errors} / ${zfs.checksum_errors}`);
+    }
+    if (smart) {
+      add("Reallocated sectors", smart.reallocated);
+      add("Pending sectors", smart.pending);
+      add("Uncorrectable sectors", smart.uncorrectable);
+      add("Media errors", smart.media_errors);
+      add("Wear used", smart.wear === undefined ? undefined : `${smart.wear} %`);
+      if (smart.power_on_hours) add("Powered on", `${num(smart.power_on_hours / 8766)} years`);
+      if (smart.checked) add("SMART checked", when(smart.checked));
+    }
+    const stale = smart?.checked && Date.now() - new Date(smart.checked) > 7 * 864e5;
+    return `<div class="card">
+      <div class="row"><div class="grow"><div class="name">${esc(d.name)}</div>
+        <div class="label">${esc(d.model)} · ${bytes(d.size)}</div></div>
+        <div class="big">${this._temp(d.temperature)}</div></div>
+      <div class="actions">${this._pill(level === "good" ? "Healthy" : level === "warn" ? "Check" : "Failing", level === "good" ? "good" : level)}</div>
+      ${reasons.map((r) => `<div class="label ${level}">${esc(r)}</div>`).join("")}
+      ${facts.join("")}
+      ${scrutiny && !smart ? `<div class="label">Scrutiny has no results for this disk.</div>` : ""}
+      ${stale ? `<div class="label warn">SMART results are over a week old.</div>` : ""}
+      <div class="actions"><button class="act" data-graph="${esc(d.temperature_entity)}" data-title="${esc(d.name)} temperature"
+        ${d.temperature_entity ? "" : "disabled"}>Temperature graph</button></div></div>`;
+  }
+
   _storage(inst) {
     return `
       <h2>Pools</h2>
@@ -709,15 +759,6 @@ class TrueNASPanel extends HTMLElement {
       <h2>Free space</h2>
       <div class="toolbar">${this._rangePicker()}</div>
       <div class="grid">${inst.pool.map((p) => this._chart(p.name, [{ id: p.free_entity, label: "Free" }])).join("")}</div>
-      <h2>Disks</h2>
-      <div class="grid">${inst.disk
-        .map((d) => `<div class="card">
-          <div class="row"><div class="grow"><div class="name">${esc(d.name)}</div>
-            <div class="label">${esc(d.model)} · ${bytes(d.size)}</div></div>
-            <div class="big">${this._temp(d.temperature)}</div></div>
-          <div class="actions"><button class="act" data-graph="${esc(d.temperature_entity)}" data-title="${esc(d.name)} temperature"
-            ${d.temperature_entity ? "" : "disabled"}>Graph</button></div></div>`)
-        .join("")}</div>
       ${this._shares(inst)}
       <h2>Datasets</h2>
       ${this._hass.user?.is_admin

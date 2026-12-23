@@ -19,7 +19,8 @@ from homeassistant.const import (
 
 from .api import TrueNASAPI
 from .apiparser import parse_api, utc_from_timestamp
-from .const import DOMAIN
+from .const import CONF_SCRUTINY_URL, DOMAIN
+from .diskhealth import Scrutiny, judge, zfs_errors
 from .helper import parse_update_status
 
 _LOGGER = logging.getLogger(__name__)
@@ -72,6 +73,9 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
             config_entry.data[CONF_VERIFY_SSL],
         )
 
+        url = config_entry.options.get(CONF_SCRUTINY_URL, "").strip()
+        self.scrutiny = Scrutiny(hass, url) if url else None
+        self._zfs_disks: dict[str, dict] = {}
         self._systemstats_errored = []
         self.datasets_hass_device_id = None
         self.last_updatecheck_update = datetime(1970, 1, 1)
@@ -125,7 +129,26 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
         if not self.api.connected():
             raise UpdateFailed("TrueNas Disconnected")
 
+        await self.async_update_disk_health()
         return self.ds
+
+    # ---------------------------
+    #   async_update_disk_health
+    # ---------------------------
+    async def async_update_disk_health(self) -> None:
+        """Combine what ZFS and Scrutiny say about each disk."""
+        disks = list(self.ds["disk"].values())
+        smart = {}
+        if self.scrutiny:
+            smart = await self.scrutiny.async_smart({d["serial"] for d in disks})
+
+        for disk in disks:
+            health = {
+                "zfs": self._zfs_disks.get(disk["name"]),
+                "smart": smart.get(disk["serial"]),
+            }
+            health["level"], health["reasons"] = judge(health)
+            disk["health"] = health
 
     # ---------------------------
     #   _fetch
@@ -611,6 +634,7 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
             return
 
         self._prune("pool", {pool.get("guid") for pool in pools} | {boot["name"]})
+        self._zfs_disks = zfs_errors([*pools, boot])
 
         self.ds["pool"] = parse_api(
             data=self.ds["pool"],

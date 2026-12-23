@@ -43,6 +43,13 @@ def find_problems(coordinator) -> dict[str, str]:
         if service.get("enable") and not service.get("running") and name not in ignored:
             problems[f"service:{name}"] = f"Service {name} is stopped"
 
+    for disk in list(ds["disk"].values()):
+        health = disk.get("health") or {}
+        if reasons := health.get("reasons"):
+            problems[f"disk:{disk['name']}"] = (
+                f"Disk {disk['name']}: {', '.join(reasons)}"
+            )
+
     for alert in list(ds["alert"].values()):
         if alert["level"] not in INFO_ALERT_LEVELS:
             problems[f"alert:{alert['id']}"] = alert["message"]

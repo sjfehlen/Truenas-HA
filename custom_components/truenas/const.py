@@ -33,6 +33,8 @@ DEFAULT_USERNAME = "admin"
 DEFAULT_DEVICE_NAME = "TrueNAS"
 DEFAULT_SSL_VERIFY = False
 
+# Option: address of a Scrutiny server for SMART data
+CONF_SCRUTINY_URL = "scrutiny_url"
 # Option: notify services told about new problems
 CONF_NOTIFY = "notify"
 # Seconds TrueNAS has to be unreachable before that is worth a message

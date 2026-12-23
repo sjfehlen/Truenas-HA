@@ -319,3 +319,36 @@ async def test_cron_jobs(hass, nas, hass_ws_client):
     while (await client.receive_json())["type"] != "result":
         pass
     assert ("cronjob.run", [5, True]) in nas.calls
+
+
+async def test_disk_health(hass, nas, hass_ws_client, aioclient_mock):
+    device = {"serial_number": "S1", "device_status": 0}
+    aioclient_mock.get("http://scrutiny/api/summary", json={"data": {"summary": {
+        "w1": {"device": device, "smart": {"power_on_hours": 100, "collector_date": "2026-12-23T00:00:00Z"}},
+        "w2": {"device": {"serial_number": "gone", "device_status": 1}},
+    }}})
+    aioclient_mock.get("http://scrutiny/api/device/w1/details", json={"data": {"smart_results": [
+        {"attrs": {"5": {"raw_value": 8}, "197": {"raw_value": 0}}}]}})
+    entry, coordinator = await setup(hass)
+    assert "Disk" not in str(hass.states.get("sensor.truenas_problems").attributes)
+
+    hass.config_entries.async_update_entry(entry, options={"scrutiny_url": "http://scrutiny/"})
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "truenas/subscribe"})
+    await client.receive_json()
+    inst = (await client.receive_json())["event"]["instances"][0]
+    (disk,) = inst["disk"]
+    assert disk["health"]["level"] == "warn" and disk["health"]["reasons"] == ["8 reallocated"]
+    assert disk["health"]["zfs"]["pool"] == "tank" and "serial" not in disk
+    assert inst["scrutiny"]["reachable"]
+    assert "Disk sda: 8 reallocated" in hass.states.get("sensor.truenas_problems").attributes["problems"]
+
+    aioclient_mock.clear_requests()
+    aioclient_mock.get("http://scrutiny/api/summary", status=500)
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator.scrutiny._fetched = -10000
+    await refresh(hass, coordinator)
+    assert not coordinator.scrutiny.reachable
+    assert next(iter(coordinator.ds["disk"].values()))["health"]["smart"]["reallocated"] == 8

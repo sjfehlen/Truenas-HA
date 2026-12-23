@@ -16,7 +16,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .actions import rollback_versions, run_action
 from .cleanup import PLATFORM_TYPES
-from .const import CONF_IGNORED_SERVICES, DOMAIN, SIGNAL_UPDATED
+from .const import CONF_IGNORED_SERVICES, CONF_SCRUTINY_URL, DOMAIN, SIGNAL_UPDATED
 from .datasets import is_monitored
 from .entity import build_unique_id
 from .hooks import async_webhook_url
@@ -84,6 +84,12 @@ def build_instance(
             name: entity_id("sensor", key) for name, key in SYSTEM_ENTITIES.items()
         },
         "orphans": len(coordinator.orphans.confirmed),
+        "scrutiny": {
+            "url": coordinator.config_entry.options.get(CONF_SCRUTINY_URL, ""),
+            "reachable": coordinator.scrutiny.reachable,
+        }
+        if coordinator.scrutiny
+        else None,
         # The webhook address is a secret
         "webhook_url": async_webhook_url(hass, coordinator.config_entry)
         if is_admin

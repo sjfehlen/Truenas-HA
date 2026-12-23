@@ -33,6 +33,7 @@ from .const import (
     CONF_DATASETS,
     CONF_IGNORED_SERVICES,
     CONF_NOTIFY,
+    CONF_SCRUTINY_URL,
     DEFAULT_DEVICE_NAME,
     DEFAULT_HOST,
     DEFAULT_SSL_VERIFY,
@@ -258,6 +259,12 @@ class TrueNASOptionsFlow(OptionsFlowWithReload):
                             mode=SelectSelectorMode.DROPDOWN,
                         )
                     ),
+                    vol.Optional(
+                        CONF_SCRUTINY_URL,
+                        description={
+                            "suggested_value": options.get(CONF_SCRUTINY_URL, "")
+                        },
+                    ): str,
                     vol.Required(
                         CONF_ADMIN_ONLY, default=options.get(CONF_ADMIN_ONLY, True)
                     ): bool,
