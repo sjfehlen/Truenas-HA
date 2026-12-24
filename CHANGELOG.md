@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.12.0] - 2026-12-24
+
+### Added
+- Each problem (TrueNAS alerts above notice level, unhealthy or full pools, failed tasks,
+  crashed apps, stopped services, disk health and temperature) is a repair under
+  Settings > Repairs. Start, redeploy, run again, scrub or dismiss it from there, or ignore
+  it until it clears.
+
 ## [2.11.0] - 2026-12-23
 
 ### Added

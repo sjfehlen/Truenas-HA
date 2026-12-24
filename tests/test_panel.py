@@ -6,7 +6,9 @@ from homeassistant.components.repairs import DOMAIN as REPAIRS
 from homeassistant.helpers import entity_registry as er, issue_registry as ir
 from homeassistant.setup import async_setup_component
 
+from custom_components.truenas.actions import run_action
 from custom_components.truenas.const import DOMAIN, ORPHAN_REFRESHES
+from custom_components.truenas.problem_repairs import actions_for
 from custom_components.truenas.problems import find_problems
 
 
@@ -527,3 +529,90 @@ async def test_ups_and_notify_types(hass, nas, hass_ws_client):
     nas.data["app.query"][0]["state"] = "CRASHED"
     await refresh(hass, coordinator, 2)
     assert [c.data["message"] for c in calls] == ["App mealie crashed"]
+
+
+def _problem_issues(hass, entry):
+    prefix = f"problem_{entry.entry_id}_"
+    return {
+        issue_id.removeprefix(prefix): issue
+        for (_, issue_id), issue in ir.async_get(hass).issues.items()
+        if issue_id.startswith(prefix)
+    }
+
+
+async def _fix(client, entry, key, step):
+    resp = await client.post(
+        "/api/repairs/issues/fix",
+        json={"handler": "truenas", "issue_id": f"problem_{entry.entry_id}_{key}"},
+    )
+    menu = await resp.json()
+    assert menu["type"] == "menu", menu
+    resp = await client.post(
+        f"/api/repairs/issues/fix/{menu['flow_id']}", json={"next_step_id": step}
+    )
+    return menu["menu_options"], await resp.json()
+
+
+async def test_problem_repairs(hass, nas, hass_client):
+    nas.data["app.query"][0]["state"] = "CRASHED"
+    entry, coordinator = await setup(hass)
+    # One sighting is not enough
+    assert not _problem_issues(hass, entry)
+    await refresh(hass, coordinator)
+    assert set(_problem_issues(hass, entry)) == {"alert:u1", "app:mealie"}
+
+    client = await hass_client()
+    options, result = await _fix(client, entry, "alert:u1", "ignore")
+    assert options == ["dismiss", "ignore"]
+    assert result["reason"] == "ignored"
+    await refresh(hass, coordinator)
+    assert _problem_issues(hass, entry)["alert:u1"].dismissed_version
+
+    # Still ignored after a reload
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    assert _problem_issues(hass, entry)["alert:u1"].dismissed_version
+
+    # A failed query must not clear it, or the ignore would be forgotten
+    nas.failing.add("alert.list")
+    await refresh(hass, coordinator)
+    await refresh(hass, coordinator)
+    assert "alert:u1" in _problem_issues(hass, entry)
+    nas.failing.clear()
+
+    options, result = await _fix(client, entry, "app:mealie", "start")
+    assert options == ["start", "restart", "ignore"]
+    assert result["type"] == "create_entry"
+    assert ("app.start", ["mealie"]) in nas.calls
+    assert "app:mealie" not in _problem_issues(hass, entry)
+    # It did not help, so it is back after the next check
+    await refresh(hass, coordinator)
+    assert "app:mealie" in _problem_issues(hass, entry)
+
+    # Cleared on TrueNAS
+    nas.data["alert.list"] = []
+    await refresh(hass, coordinator)
+    await refresh(hass, coordinator)
+    assert "alert:u1" not in _problem_issues(hass, entry)
+
+    await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert not _problem_issues(hass, entry)
+
+
+async def test_problem_actions_reach_the_right_item(hass, nas):
+    nas.data["service.query"][0]["state"] = "STOPPED"
+    nas.data["rsynctask.query"][0]["job"]["state"] = "FAILED"
+    nas.data["pool.query"][0]["healthy"] = False
+    _, coordinator = await setup(hass)
+
+    assert actions_for(coordinator, "service:cifs") == {"start": ("service", "start", "1")}
+    assert actions_for(coordinator, "rsynctask:3") == {"run_task": ("rsynctask", "run", "3")}
+    assert actions_for(coordinator, "pool:tank") == {"scrub": ("pool", "scrub", "g1")}
+    assert actions_for(coordinator, "disk:sda") == {}
+    for key in ("service:cifs", "rsynctask:3", "pool:tank"):
+        for action in actions_for(coordinator, key).values():
+            await hass.async_add_executor_job(run_action, coordinator, *action)
+    methods = [method for method, _ in nas.calls]
+    assert {"service.control", "rsynctask.run", "pool.scrub.run"} <= set(methods)

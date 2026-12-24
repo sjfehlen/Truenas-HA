@@ -53,6 +53,23 @@ optional and adds SMART results.
   <img src="docs/screenshots/phone-storage.png" alt="Storage breakdown on a phone" width="260">
 </p>
 
+### Repairs
+
+Problems also show under **Settings > Repairs**, after two checks in a row. Open one to act
+on it or to ignore it.
+
+| Problem | Actions |
+|---|---|
+| TrueNAS alert above notice level | Dismiss on TrueNAS |
+| Crashed app | Start, redeploy |
+| Stopped service | Start |
+| Failed task (cloud sync, cron, rsync, replication, snapshot) | Run again |
+| Unhealthy pool (not the boot pool) | Scrub |
+| Full pool, disk health or temperature | None |
+
+An ignored repair stays hidden until the problem clears; if it happens again it is shown
+again. Repairs clear themselves once the problem has been gone for two checks.
+
 ### Phone notifications and widgets
 
 Pick phones and what to send about in the panel's settings to get a push for new problems.

@@ -51,6 +51,32 @@
                     "not_loaded": "The TrueNAS integration is not loaded."
                 }
             }
+        },
+        "problem": {
+            "title": "{instance}: {summary}",
+            "fix_flow": {
+                "step": {
+                    "init": {
+                        "title": "{instance}: {summary}",
+                        "description": "{message}\n\nIgnoring hides this until the problem has cleared. If it happens again, it is reported again.",
+                        "menu_options": {
+                            "start": "Start it",
+                            "restart": "Redeploy the app",
+                            "run_task": "Run the task again",
+                            "scrub": "Start a scrub",
+                            "dismiss": "Dismiss the alert on TrueNAS",
+                            "ignore": "Ignore",
+                            "unignore": "Stop ignoring"
+                        }
+                    }
+                },
+                "abort": {
+                    "ignored": "Ignored. To see it again, show ignored repairs from the menu on the Repairs page.",
+                    "unignored": "This repair is no longer ignored.",
+                    "action_failed": "TrueNAS could not do that: {error}",
+                    "not_loaded": "The TrueNAS integration is not loaded."
+                }
+            }
         }
     },
     "options": {

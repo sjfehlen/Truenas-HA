@@ -195,7 +195,9 @@ class TrueNASCoordinator(DataUpdateCoordinator[None]):
         """Get active alerts from TrueNAS (shown in the panel)."""
         source = self.api.query("alert.list")
         if not isinstance(source, list):
+            self.loaded.discard("alert")
             return
+        self.loaded.add("alert")
 
         self.ds["alert"] = {
             alert.get("uuid"): {

@@ -21,6 +21,7 @@ from .hooks import async_register_webhook
 from .notifier import ProblemNotifier
 from .panel import async_register_panel, async_register_static, async_remove_panel
 from .panel_api import async_register_websocket
+from .problem_repairs import ProblemRepairs, async_delete_problem_issues
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -44,6 +45,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     coordinator = TrueNASCoordinator(hass, config_entry)
     await coordinator.async_config_entry_first_refresh()
     coordinator.orphans = OrphanTracker(hass, coordinator)
+    coordinator.repairs = ProblemRepairs(hass, coordinator)
     hass.data.setdefault(DOMAIN, {})[config_entry.entry_id] = coordinator
     async_apply_selection(hass, coordinator)
     await hass.config_entries.async_forward_entry_setups(config_entry, PLATFORMS)
@@ -56,6 +58,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     def _refreshed() -> None:
         coordinator.orphans.async_check()
         notifier.async_check()
+        coordinator.repairs.async_check()
         async_dispatcher_send(hass, SIGNAL_UPDATED)
 
     config_entry.async_on_unload(coordinator.async_add_listener(_refreshed))
@@ -67,6 +70,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
     await async_register_panel(hass, admin_only)
     async_dispatcher_send(hass, SIGNAL_UPDATED)
     notifier.async_check()
+    coordinator.repairs.async_check()
     return True
 
 
@@ -89,7 +93,8 @@ async def async_unload_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> 
 #   async_remove_entry
 # ---------------------------
 async def async_remove_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> None:
-    """Clean up the panel and repair when the integration is removed."""
+    """Clean up the panel and repairs when the integration is removed."""
     async_delete_issue(hass, config_entry.entry_id)
+    async_delete_problem_issues(hass, config_entry.entry_id)
     if not hass.data.get(DOMAIN):
         async_remove_panel(hass)
