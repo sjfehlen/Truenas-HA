@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.13.0] - 2026-12-25
+
+### Added
+- Back (browser, Android gesture) moves within the panel and closes dialogs first. A back
+  arrow is shown away from Overview.
+- After 5 minutes without a touch the panel returns to Overview, unless a form has unsaved
+  changes.
+
+### Fixed
+- Disk health labels no longer overlap the reason below them; disk card values line up with
+  their labels; phone switch buttons are taller.
+
 ## [2.12.0] - 2026-12-24
 
 ### Added

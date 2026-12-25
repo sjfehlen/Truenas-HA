@@ -25,6 +25,9 @@ under System. Errors, logs, deleting snapshots and settings are for admins only.
 
 Wide screens show lists as tables; phones show cards with the tabs along the bottom.
 
+Back (browser or phone gesture) moves within the panel and closes dialogs first, and after
+five minutes without a touch the panel returns to Overview.
+
 Disk health works from TrueNAS alone. Adding a Scrutiny address in the panel's settings is
 optional and adds SMART results.
 

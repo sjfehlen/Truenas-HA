@@ -34,6 +34,16 @@ const NOTIFY_LABELS = {
 };
 const STATS_EVERY = 10000;
 
+// After this long without a touch the panel goes back to Overview
+const IDLE_AFTER = 5 * 60 * 1000;
+const IDLE_CHECK = 15000;
+const ACTIVE_KEY = "truenas.lastActive";
+const HOME_SUB = { storage: "pools", system: "host" };
+// Our part of history.state; everything else in it is Home Assistant's
+const NAV = "truenasNav";
+// Not "scroll": live refreshes can cause that without anyone there
+const INPUTS = ["pointerdown", "pointermove", "keydown", "wheel", "touchmove"];
+
 // From this width, lists are tables instead of cards
 const WIDE = "(min-width: 1000px)";
 
@@ -123,7 +133,7 @@ button.act.solid { background:var(--primary-color); color:var(--text-primary-col
 button.act.solid.danger { background:var(--error-color); }
 button.act:disabled { opacity:.45; cursor:default; }
 button.link { background:none; border:0; padding:0; font:inherit; color:inherit; text-align:left; cursor:pointer; }
-.pill { font-size:12px; border-radius:12px; padding:3px 10px; border:1px solid currentColor; white-space:nowrap; }
+.pill { display:inline-block; font-size:12px; border-radius:12px; padding:3px 10px; border:1px solid currentColor; white-space:nowrap; }
 .good { color:var(--success-color, #2e7d32); } .warn { color:var(--warning-color, #b26a00); }
 .bad { color:var(--error-color); } .idle { color:var(--secondary-text-color); }
 .meter { height:8px; border-radius:4px; background:var(--divider-color); overflow:hidden; margin:8px 0 4px; }
@@ -182,6 +192,8 @@ td .actions { margin-top:0; flex-wrap:nowrap; justify-content:flex-end; }
 td button.act { min-height:34px; padding:4px 12px; white-space:nowrap; }
 tr.update td:first-child { box-shadow:inset 3px 0 var(--warning-color, #b26a00); }
 td .meter { width:140px; margin:0 0 4px; }
+.fact { font-size:13px; align-items:baseline; }
+.fact span:last-child { text-align:right; }
 .dot { display:inline-block; width:7px; height:7px; border-radius:50%; margin-left:4px; vertical-align:super;
   background:var(--error-color, #db4437); box-shadow:0 0 0 1px #fff; }
 .applink { display:flex; align-items:center; gap:12px; background:none; border:0; padding:0; color:inherit; font:inherit;
@@ -204,12 +216,16 @@ pre.log { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; backgrou
 .link { background:none; border:0; padding:0; font:inherit; color:var(--primary-color); text-decoration:underline; cursor:pointer; }
 .detail h4 { margin:16px 0 6px; font-size:14px; }
 .detail .item { border-top:1px solid var(--divider-color); padding:6px 0; overflow-wrap:anywhere; }
+.detail .item .act { margin-top:6px; }
 .detail .pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; }
 .indent { display:inline-block; width:22px; flex:none; }
 .twisty { background:none; border:0; color:inherit; font:inherit; cursor:pointer; width:22px; flex:none; padding:0; }
 .gear { background:none; border:0; color:inherit; cursor:pointer; min-width:40px; min-height:40px; border-radius:20px; }
 .gear[aria-pressed="true"] { background:rgba(255,255,255,.2); }
 .gear[hidden] { display:none; }
+.back { background:none; border:0; color:inherit; cursor:pointer; width:48px; height:48px; border-radius:50%;
+  display:flex; align-items:center; justify-content:center; flex:none; padding:0; }
+.back[hidden], ha-menu-button[hidden] { display:none; }
 @media (max-width: 700px) {
   nav { position:fixed; left:0; right:0; bottom:0; z-index:2; padding-bottom:env(safe-area-inset-bottom);
     background:var(--app-header-background-color, var(--primary-color)); }
@@ -218,6 +234,7 @@ pre.log { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; backgrou
   nav button[aria-selected="true"] { border-top-color:currentColor; }
   main { padding-bottom:calc(88px + env(safe-area-inset-bottom)); }
   .subnav .seg { display:flex; width:100%; }
+  .seg button { min-height:40px; }
   .subnav .seg button { flex:1; min-width:0; }
   .subnav .seg.many button { flex:auto; font-size:13px; padding:0 3px; }
   .toast { bottom:calc(72px + env(safe-area-inset-bottom)) !important; }
@@ -234,8 +251,10 @@ class TrueNASPanel extends HTMLElement {
     this._data = null;
     this._error = "";
     this._tab = "overview";
-    this._sub = { storage: "pools", system: "host" };
-    this._restore();
+    this._sub = { ...HOME_SUB };
+    this._depth = 0; // in-panel history steps behind this one
+    this._dialogs = []; // one entry per history step inside the dialog
+    if (!this._idle()) this._restore();
     this._limits = { pool_warn: 80, pool_critical: 90, disk_temp: 0, ignored_apps: [] };
     this._stats = {};
     this._media = window.matchMedia(WIDE);
@@ -249,6 +268,11 @@ class TrueNASPanel extends HTMLElement {
     this._charts = new Map();
     this._unsub = null;
     this._connection = null;
+    this._popped = () => this._onPopState();
+    this._active = () => this._touch();
+    this._shown = () => {
+      if (!document.hidden) this._checkIdle();
+    };
   }
 
   set hass(hass) {
@@ -267,13 +291,30 @@ class TrueNASPanel extends HTMLElement {
   }
 
   connectedCallback() {
+    this._path = location.pathname.split("/")[1];
     this._build();
     this._media.addEventListener("change", this._resized);
+    window.addEventListener("popstate", this._popped);
+    document.addEventListener("visibilitychange", this._shown);
+    for (const type of INPUTS) {
+      this.addEventListener(type, this._active, { passive: true });
+    }
+    this._enter();
     this._subscribe();
     this._poll = setInterval(() => this._loadStats(), STATS_EVERY);
+    this._idleTimer = setInterval(() => this._checkIdle(), IDLE_CHECK);
   }
 
   disconnectedCallback() {
+    window.removeEventListener("popstate", this._popped);
+    document.removeEventListener("visibilitychange", this._shown);
+    for (const type of INPUTS) {
+      this.removeEventListener(type, this._active);
+    }
+    clearInterval(this._idleTimer);
+    // Forget the dialog first, so closing it doesn't move history on the way out
+    this._dialogs = [];
+    this._dialog?.close();
     this._unsubscribe();
     this._media.removeEventListener("change", this._resized);
     clearInterval(this._poll);
@@ -320,6 +361,174 @@ class TrueNASPanel extends HTMLElement {
 
   // ------------------------------------------------------------ navigation
 
+  // What history remembers: the tab, the page inside it and the pool drilled into
+  _view() {
+    return { tab: this._tab, sub: { ...this._sub }, focus: Object.fromEntries(this._focus) };
+  }
+
+  _viewKey() {
+    const pools = this._tab === "storage" && this._sub.storage === "pools";
+    return JSON.stringify([this._tab, this._sub[this._tab], pools ? [...this._focus] : []]);
+  }
+
+  _setView({ tab, sub, focus }) {
+    if (tab !== this._tab) this._search = "";
+    this._tab = tab;
+    this._sub = { ...sub };
+    this._focus = new Map(Object.entries(focus || {}));
+    this._save();
+  }
+
+  get _isHome() {
+    const drilled = this._tab === "storage" && this._sub.storage === "pools" && this._focus.size;
+    return this._tab === "overview" && !drilled;
+  }
+
+  _history(method) {
+    const state = { ...(history.state || {}), [NAV]: { depth: this._depth, dialog: this._dialogs.length, view: this._view() } };
+    history[method](state, "");
+  }
+
+  // Run a change of view, and make it a step that back can undo
+  _navigate(change) {
+    const before = this._viewKey();
+    change();
+    this._render();
+    if (this._viewKey() === before) return false;
+    this._depth += 1;
+    this._history("pushState");
+    return true;
+  }
+
+  // The panel opened: take up the history entry it was opened on
+  _enter() {
+    const nav = history.state?.[NAV];
+    const idle = this._idle();
+    this._depth = nav?.depth || 0;
+    if (idle) this._reset();
+    else if (nav) this._setView(nav.view);
+    this._touch(true);
+    // An entry left by a dialog that is gone
+    if (nav?.dialog > this._dialogs.length) {
+      this._goHome = idle;
+      history.go(this._dialogs.length - nav.dialog);
+    } else this._history("replaceState");
+    this._render();
+  }
+
+  _onPopState() {
+    // Leaving for another Home Assistant page is its business
+    if (location.pathname.split("/")[1] !== this._path) return;
+    const nav = history.state?.[NAV];
+    if (!nav) return;
+    this._depth = nav.depth;
+    if (nav.dialog > this._dialogs.length) {
+      history.go(this._dialogs.length - nav.dialog);
+      return;
+    }
+    const redraw = nav.dialog > 0 && nav.dialog < this._dialogs.length;
+    this._dialogs.length = nav.dialog;
+    if (!nav.dialog) {
+      this._fetching = null;
+      this._dialog.close();
+    } else if (redraw) {
+      this._dialogs.at(-1).draw();
+    }
+    if (this._goHome) {
+      this._goHome = false;
+      this._reset();
+      this._history("replaceState");
+      this._render();
+      this.scrollTop = 0;
+      return;
+    }
+    const before = this._viewKey();
+    this._setView(nav.view);
+    if (this._viewKey() === before) return;
+    this._render();
+    this.scrollTop = 0;
+  }
+
+  _back() {
+    if (this._depth > 0) {
+      history.back();
+      return;
+    }
+    // Opened straight onto a page: back means Overview
+    this._reset();
+    this._history("replaceState");
+    this._render();
+    this.scrollTop = 0;
+  }
+
+  _reset() {
+    this._setView({ tab: "overview", sub: HOME_SUB });
+  }
+
+  // ------------------------------------------------------------------ idle
+
+  _idle() {
+    const last = Number(localStorage.getItem(ACTIVE_KEY));
+    return last > 0 && Date.now() - last > IDLE_AFTER;
+  }
+
+  _touch(now = false) {
+    if (!now && Date.now() - this._touched < 2000) return;
+    this._touched = Date.now();
+    localStorage.setItem(ACTIVE_KEY, String(this._touched));
+  }
+
+  // Something typed or changed that has not been sent yet
+  _unsaved() {
+    if (this._tab === "settings" && this._dirty) return true;
+    return this._dialog.open && this._dialogDirty;
+  }
+
+  _checkIdle() {
+    if (document.hidden || !this._idle() || this._unsaved()) return;
+    this._touch(true);
+    this._range = localStorage.getItem("truenas.range") || "24h";
+    if (this._dialogs.length) {
+      this._goHome = true;
+      history.go(-this._dialogs.length);
+    } else if (!this._isHome) {
+      this._reset();
+      this._history("replaceState");
+      this._render();
+      this.scrollTop = 0;
+    }
+  }
+
+  // ---------------------------------------------------------------- dialog
+
+  // Draw the dialog as a history step; the same key again replaces what is shown
+  _show(key, draw) {
+    const top = this._dialogs.at(-1);
+    this._fetching = null;
+    if (top?.key === key) {
+      top.draw = draw;
+    } else {
+      this._dialogs.push({ key, draw });
+      this._history("pushState");
+    }
+    draw();
+  }
+
+  _openDialog(html) {
+    this._dialogDirty = false;
+    this._dialog.innerHTML = html;
+    if (!this._dialog.open) this._dialog.showModal();
+  }
+
+  // Closed by a button or Escape: drop its history steps too
+  _onDialogClose() {
+    const steps = this._dialogs.length;
+    if (this._dialog.open || !steps) return;
+    this._dialogs = [];
+    this._fetching = null;
+    history.go(-steps);
+  }
+
   _restore() {
     const saved = (key) => localStorage.getItem(`truenas.${key}`);
     const tab = saved("tab");
@@ -357,6 +566,7 @@ class TrueNASPanel extends HTMLElement {
       <header>
         <div class="bar">
           <ha-menu-button></ha-menu-button>
+          <button class="back" data-back aria-label="Back" hidden><ha-icon icon="mdi:arrow-left"></ha-icon></button>
           <h1>TrueNAS</h1>
           <select id="instance" aria-label="TrueNAS system" hidden></select>
           <button class="gear" data-tab="settings" aria-label="Settings" hidden><ha-icon icon="mdi:tune"></ha-icon></button>
@@ -384,7 +594,17 @@ class TrueNASPanel extends HTMLElement {
       // Groups opened by the search box are not remembered
       if (group && !this._search.trim()) this._open[ev.target.open ? "add" : "delete"](group);
     }, true);
+    this._dialog.addEventListener("close", () => this._onDialogClose());
+    // Escape on a second level goes back one level, not all the way out
+    this._dialog.addEventListener("cancel", (ev) => {
+      if (this._dialogs.length < 2 || !ev.cancelable) return;
+      ev.preventDefault();
+      history.back();
+    });
+    this._dialog.addEventListener("input", () => (this._dialogDirty = true));
+    this._main.addEventListener("change", (ev) => ev.target.closest("form.form") && (this._dirty = true));
     this._main.addEventListener("input", (ev) => {
+      if (ev.target.closest("form.form")) this._dirty = true;
       if (ev.target.id !== "search") return;
       this._search = ev.target.value;
       this._filter();
@@ -407,6 +627,8 @@ class TrueNASPanel extends HTMLElement {
     this.shadowRoot.querySelectorAll("nav button").forEach((b) => {
       b.setAttribute("aria-selected", String(b.dataset.tab === this._tab));
     });
+    this.shadowRoot.querySelector(".back").hidden = this._isHome;
+    this.shadowRoot.querySelector("ha-menu-button").hidden = !this._isHome;
     const gear = this.shadowRoot.querySelector(".gear");
     gear.hidden = !admin;
     gear.setAttribute("aria-pressed", String(this._tab === "settings"));
@@ -748,6 +970,7 @@ class TrueNASPanel extends HTMLElement {
       return;
     }
     if (!form.isConnected) return;
+    this._dirty = false;
     const { values: v, choices } = reply;
     const checks = (name, label, empty, text = (c) => c) => `<div class="field"><div class="label">${label}</div>
       ${choices[name].length
@@ -799,6 +1022,7 @@ class TrueNASPanel extends HTMLElement {
     settings.scrutiny_url = data.get("scrutiny_url").trim();
     try {
       await this._hass.callWS({ type: "truenas/save_settings", entry_id: entryId, settings });
+      this._dirty = false;
       this._notify("Settings saved");
     } catch (err) {
       this._notify(`Could not save: ${err?.message || err}`);
@@ -942,6 +1166,10 @@ class TrueNASPanel extends HTMLElement {
   }
 
   _appDetails(uid) {
+    this._show(`app:${uid}`, () => this._drawAppDetails(uid));
+  }
+
+  _drawAppDetails(uid) {
     const inst = this._inst;
     const app = inst.app.find((a) => a.uid === uid);
     if (!app) return;
@@ -960,7 +1188,7 @@ class TrueNASPanel extends HTMLElement {
       ...[portal && link(portal, "Open web page"), d.home && link(d.home, "Project site"),
         ...(d.sources || []).slice(0, 3).map((s) => link(s, s.replace(/^https?:\/\//, "")))].filter(Boolean),
     ];
-    this._dialog.innerHTML = `<div class="detail"><div class="row">${this._logo(app)}<h3 class="grow">${esc(app.name)}</h3></div>
+    this._openDialog(`<div class="detail"><div class="row">${this._logo(app)}<h3 class="grow">${esc(app.name)}</h3></div>
       ${d.description ? `<p class="label">${esc(d.description)}</p>` : ""}
       ${app.state === "RUNNING" ? section("Right now", [["CPU", "cpu"], ["Memory", "memory"], ["Network in", "rx"], ["Network out", "tx"]]
         .map(([label, key]) => `${label}: ${this._live(app, key)}`)) : ""}
@@ -976,8 +1204,7 @@ class TrueNASPanel extends HTMLElement {
       ${app.update_available && !app.custom_app ? `<h4>What's in the update</h4><div id="changes" class="label">Loading…</div>` : ""}
       ${d.notes ? `<details><summary>TrueNAS notes</summary><div class="pre">${esc(d.notes)}</div></details>` : ""}
       </div>
-      <div class="actions"><button class="act" data-close>Close</button></div>`;
-    if (!this._dialog.open) this._dialog.showModal();
+      <div class="actions"><button class="act" data-close>Close</button></div>`);
     this._dialog.scrollTop = 0;
     this._loadStats();
 
@@ -993,34 +1220,36 @@ class TrueNASPanel extends HTMLElement {
   }
 
   // A dialog with text fetched on demand
-  async _fetchDialog(heading, message, draw) {
-    const shell = (body, extra = "") => {
-      this._dialog.innerHTML = `<div class="detail"><h3>${esc(heading)}</h3>${body}</div>
-        <div class="actions">${extra}<button class="act" data-close>Close</button></div>`;
-    };
+  _fetchDialog(key, heading, message, draw) {
+    this._show(key, () => this._drawFetched(heading, message, draw));
+  }
+
+  async _drawFetched(heading, message, draw) {
+    const shell = (body, extra = "") =>
+      this._openDialog(`<div class="detail"><h3>${esc(heading)}</h3>${body}</div>
+        <div class="actions">${extra}<button class="act" data-close>Close</button></div>`);
     shell(`<p class="label">Loading…</p>`);
-    if (!this._dialog.open) this._dialog.showModal();
     const token = (this._fetching = {});
     try {
       const reply = await this._hass.callWS({ entry_id: this._inst.entry_id, ...message });
       // Ignore an answer for a dialog that has since changed
       if (token === this._fetching && this._dialog.querySelector("h3")?.textContent === heading) draw(reply, shell);
     } catch (err) {
-      shell(`<p class="bad">${esc(err?.message || err)}</p>`);
+      if (token === this._fetching) shell(`<p class="bad">${esc(err?.message || err)}</p>`);
     }
   }
 
   _showError(kind, uid, title) {
-    this._fetchDialog(`Why ${title} failed`, { type: "truenas/task_error", kind, uid }, ({ error, log }, shell) =>
+    this._fetchDialog(`why:${kind}.${uid}`, `Why ${title} failed`, { type: "truenas/task_error", kind, uid }, ({ error, log }, shell) =>
       shell(`${error ? `<pre class="log">${esc(error)}</pre>` : ""}${log ? `<h4>Output</h4><pre class="log">${esc(log)}</pre>` : ""}
         ${error || log ? "" : `<p class="label">TrueNAS kept no details. It forgets them when it restarts.</p>`}`));
   }
 
   _showLogs(uid, containerId, name) {
-    this._fetchDialog(`Logs: ${name}`, { type: "truenas/app_logs", uid, container_id: containerId }, (text, shell) => {
+    this._fetchDialog(`logs:${containerId}`, `Logs: ${name}`, { type: "truenas/app_logs", uid, container_id: containerId }, (text, shell) => {
       shell(`<p class="label">Last 200 lines.</p><pre class="log">${esc(text || "Nothing logged.")}</pre>`,
         `<button class="act" data-logs="${esc(containerId)}" data-of="${esc(uid)}" data-title="${esc(name)}">Refresh</button>
-         <button class="act" data-app="${esc(uid)}">Back</button>`);
+         <button class="act" data-back>Back</button>`);
       const log = this._dialog.querySelector("pre.log");
       log.scrollTop = log.scrollHeight;
     });
@@ -1029,7 +1258,7 @@ class TrueNASPanel extends HTMLElement {
   _showSnapshots(uid) {
     const dataset = this._inst.dataset.find((d) => d.uid === uid);
     if (!dataset) return;
-    this._fetchDialog(`Snapshots of ${dataset.name}`, { type: "truenas/snapshots", uid }, ({ total, snapshots }, shell) =>
+    this._fetchDialog(`snapshots:${uid}`, `Snapshots of ${dataset.name}`, { type: "truenas/snapshots", uid }, ({ total, snapshots }, shell) =>
       shell(snapshots.length
         ? `<p class="label">${total} snapshot${total === 1 ? "" : "s"}${total > snapshots.length ? `, newest ${snapshots.length} shown` : ""}.</p>
           ${snapshots.map((n) => `<div class="item row"><div class="grow"><div>${esc(n.name)}</div>
@@ -1073,18 +1302,22 @@ class TrueNASPanel extends HTMLElement {
       return;
     }
     versions = [...versions].sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
-    this._dialog.innerHTML = `<h3>Roll back ${esc(app.name)}?</h3>
+    this._show("rollback", () => this._drawRollback(inst, app, versions));
+  }
+
+  _drawRollback(inst, app, versions) {
+    const { uid } = app;
+    this._openDialog(`<h3>Roll back ${esc(app.name)}?</h3>
       <p>Changes the app's version only. Its data stays as it is now, and an older version may not be able to read it.</p>
       <label>Version <select>${versions.map((v) => `<option>${esc(v)}</option>`).join("")}</select></label>
       <div class="actions"><button class="act" data-close>Cancel</button>
-        <button class="act solid danger" id="ok">Roll back</button></div>`;
+        <button class="act solid danger" id="ok">Roll back</button></div>`);
     this._dialog.querySelector("#ok").onclick = (ev) => {
       ev.stopPropagation();
       const version = this._dialog.querySelector("select").value;
       this._dialog.close();
       this._run(inst.entry_id, "app", "rollback", uid, app.name, version);
     };
-    this._dialog.showModal();
   }
 
   _datasetButtons(d) {
@@ -1244,7 +1477,7 @@ class TrueNASPanel extends HTMLElement {
   _diskCard(d, scrutiny) {
     const { zfs, smart, reasons = [], level = "good" } = d.health || {};
     const facts = [];
-    const add = (label, value) => value !== undefined && value !== null && facts.push(`<div class="row"><span class="grow label">${label}</span><span>${esc(value)}</span></div>`);
+    const add = (label, value) => value !== undefined && value !== null && facts.push(`<div class="row fact"><span class="grow label">${label}</span><span>${esc(value)}</span></div>`);
     if (zfs) {
       add("Pool", zfs.pool);
       add("ZFS errors (read / write / checksum)", `${zfs.read_errors} / ${zfs.write_errors} / ${zfs.checksum_errors}`);
@@ -1657,8 +1890,8 @@ class TrueNASPanel extends HTMLElement {
   _onClick(ev) {
     const node = ev.composedPath().find((n) => n.dataset && n.dataset.focus !== undefined);
     if (node) {
-      this._focus.set(node.dataset.pool, node.dataset.focus);
-      this._render();
+      const { pool, focus } = node.dataset;
+      this._navigate(() => (focus ? this._focus.set(pool, focus) : this._focus.delete(pool)));
       return;
     }
     const el = ev.composedPath().find((n) => n instanceof HTMLElement && (n.tagName === "BUTTON" || n.dataset.nav));
@@ -1668,10 +1901,15 @@ class TrueNASPanel extends HTMLElement {
       ev.preventDefault();
       history.pushState(null, "", d.nav);
       window.dispatchEvent(new CustomEvent("location-changed"));
+    } else if (d.back !== undefined) {
+      // In a dialog this is one level up inside it
+      if (this._dialogs.length) history.back();
+      else this._back();
     } else if (d.tab) {
-      this._go(d.tab);
-      this._search = "";
-      this._render();
+      this._navigate(() => {
+        this._go(d.tab);
+        this._search = "";
+      });
       this.scrollTop = 0;
     } else if (d.toggle) {
       this._open[this._open.has(d.toggle) ? "delete" : "add"](d.toggle);
@@ -1704,10 +1942,13 @@ class TrueNASPanel extends HTMLElement {
 
   _showGraph(id, title) {
     this._graph = { id, title };
-    this._dialog.innerHTML = `<h3>${esc(title)}</h3><div class="toolbar">${this._rangePicker()}</div>
+    this._show("graph", () => this._drawGraph(id, title));
+  }
+
+  _drawGraph(id, title) {
+    this._openDialog(`<h3>${esc(title)}</h3><div class="toolbar">${this._rangePicker()}</div>
       <div class="chart" data-series="${esc(JSON.stringify([{ id, label: title }]))}"></div>
-      <div class="actions"><button class="act" data-close>Close</button></div>`;
-    if (!this._dialog.open) this._dialog.showModal();
+      <div class="actions"><button class="act" data-close>Close</button></div>`);
     this._drawCharts(this._dialog);
   }
 
@@ -1735,20 +1976,22 @@ class TrueNASPanel extends HTMLElement {
 
     // Host power needs the hostname typed, so a stray tap can't do it
     const typed = kind === "system";
-    this._dialog.innerHTML = `<h3>${verbs[action]} ${esc(name)}?</h3>
+    const html = `<h3>${verbs[action]} ${esc(name)}?</h3>
       ${notes.map((n) => `<p>${esc(n)}</p>`).join("")}
       ${typed ? `<label>Type <b>${esc(name)}</b> to confirm<input autocomplete="off" autocapitalize="off"></label>` : ""}
       <div class="actions"><button class="act" data-close>Cancel</button>
         <button class="act solid ${danger ? "danger" : ""}" id="ok" ${typed ? "disabled" : ""}>${kind === "share" ? verbs[action] : verbs[action].split(" ")[0]}</button></div>`;
-    const ok = this._dialog.querySelector("#ok");
-    const input = this._dialog.querySelector("input");
-    if (input) input.oninput = () => (ok.disabled = input.value.trim().toLowerCase() !== String(name).toLowerCase());
-    ok.onclick = (ev) => {
-      ev.stopPropagation();
-      this._dialog.close();
-      this._run(inst.entry_id, kind, action, uid, name);
-    };
-    this._dialog.showModal();
+    this._show("confirm", () => {
+      this._openDialog(html);
+      const ok = this._dialog.querySelector("#ok");
+      const input = this._dialog.querySelector("input");
+      if (input) input.oninput = () => (ok.disabled = input.value.trim().toLowerCase() !== String(name).toLowerCase());
+      ok.onclick = (ev) => {
+        ev.stopPropagation();
+        this._dialog.close();
+        this._run(inst.entry_id, kind, action, uid, name);
+      };
+    });
   }
 
   async _run(entryId, kind, action, uid, name, version) {
