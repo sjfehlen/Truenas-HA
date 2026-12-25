@@ -7,6 +7,10 @@ This is an updated version of the TrueNAS integration for Home Assistant, compat
 The sidebar gets a **TrueNAS** entry (admins only unless you turn that off in its
 settings) with five tabs:
 
+Don't want it in the sidebar? Under **Settings > Devices & services > TrueNAS > Configure**
+(or in the panel's own settings), set **Panel** to hide it from the sidebar, which keeps it
+reachable at `/truenas`, or to turn it off. Sensors and other entities are not affected.
+
 | Tab | What's in it |
 | --- | --- |
 | Overview | Problems, updates, counts and TrueNAS alerts |

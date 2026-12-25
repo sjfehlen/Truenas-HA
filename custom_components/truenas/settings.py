@@ -16,12 +16,14 @@ from .const import (
     CONF_IGNORED_SERVICES,
     CONF_NOTIFY,
     CONF_NOTIFY_TYPES,
+    CONF_PANEL,
     CONF_POOL_CRITICAL,
     CONF_POOL_WARN,
     CONF_REFRESH,
     CONF_SCRUTINY_URL,
     DEFAULTS,
     NOTIFY_TYPES,
+    PANEL_MODES,
 )
 
 
@@ -53,6 +55,7 @@ SCHEMA = vol.All(
             vol.Required(CONF_NOTIFY_TYPES): [vol.In(NOTIFY_TYPES)],
             vol.Required(CONF_SCRUTINY_URL): vol.All(str, _url),
             vol.Required(CONF_ADMIN_ONLY): bool,
+            vol.Required(CONF_PANEL): vol.In(PANEL_MODES),
             vol.Required(CONF_POOL_WARN): _number(1, 100),
             vol.Required(CONF_POOL_CRITICAL): _number(1, 100),
             vol.Required(CONF_DISK_TEMP): _number(0, 100),

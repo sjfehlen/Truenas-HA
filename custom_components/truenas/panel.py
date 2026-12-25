@@ -1,4 +1,4 @@
-"""Sidebar panel for TrueNAS."""
+"""The TrueNAS panel."""
 
 from __future__ import annotations
 
@@ -25,12 +25,19 @@ async def async_register_static(hass: HomeAssistant) -> None:
     )
 
 
-async def async_register_panel(hass: HomeAssistant, admin_only: bool) -> None:
-    """Add the sidebar entry, replacing it if the admin setting changed."""
+async def async_register_panel(hass: HomeAssistant, admin_only: bool, mode: str) -> None:
+    """Add, change or remove the panel to match the settings."""
+    title = "TrueNAS" if mode == "sidebar" else None
     if panel := hass.data.get(frontend.DATA_PANELS, {}).get(DOMAIN):
-        if panel.require_admin == admin_only:
+        if (
+            mode != "off"
+            and panel.require_admin == admin_only
+            and panel.sidebar_title == title
+        ):
             return
         async_remove_panel(hass)
+    if mode == "off":
+        return
 
     # Version in the module URL so browsers fetch the new panel after an update
     version = (await async_get_integration(hass, DOMAIN)).version
@@ -38,8 +45,9 @@ async def async_register_panel(hass: HomeAssistant, admin_only: bool) -> None:
         hass,
         frontend_url_path=DOMAIN,
         webcomponent_name="truenas-panel",
-        sidebar_title="TrueNAS",
-        sidebar_icon="mdi:nas",
+        # Without a title the panel is left out of the sidebar
+        sidebar_title=title,
+        sidebar_icon="mdi:nas" if title else None,
         module_url=f"{STATIC_URL}/truenas-panel.js?v={version}",
         require_admin=admin_only,
     )
@@ -47,5 +55,5 @@ async def async_register_panel(hass: HomeAssistant, admin_only: bool) -> None:
 
 @callback
 def async_remove_panel(hass: HomeAssistant) -> None:
-    """Remove the sidebar entry."""
+    """Remove the panel."""
     frontend.async_remove_panel(hass, DOMAIN, warn_if_unknown=False)

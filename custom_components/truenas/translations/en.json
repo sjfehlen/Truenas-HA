@@ -89,7 +89,14 @@
                     "dataset_children": "Include child datasets",
                     "ignored_services": "Services that are off on purpose",
                     "notify": "Send problems to",
-                    "scrutiny_url": "Scrutiny address"
+                    "scrutiny_url": "Scrutiny address",
+                    "panel": "Panel",
+                    "ignored_apps": "Apps that are stopped on purpose",
+                    "notify_types": "Send about",
+                    "pool_warn": "Warn when a pool is this full (%)",
+                    "pool_critical": "Treat it as critical at (%)",
+                    "disk_temp": "Warn when a disk is this hot (°C, 0 is off)",
+                    "refresh_interval": "Seconds between checks of TrueNAS"
                 },
                 "data_description": {
                     "admin_only": "When off, everyone can open the TrueNAS panel and use its controls. NAS reboot and shutdown stay admin only.",
@@ -97,8 +104,33 @@
                     "dataset_children": "Also monitor everything inside the datasets you pick, including new ones.",
                     "ignored_services": "These are never reported as a problem, and are hidden while stopped.",
                     "notify": "Get a push when a pool degrades, a task fails, an app crashes, a service stops, TrueNAS raises a serious alert or it can't be reached.",
-                    "scrutiny_url": "Optional, for SMART results on the Disk health tab, for example http://nas:31054."
+                    "scrutiny_url": "Optional, for SMART results on the Disk health tab, for example http://nas:31054.",
+                    "panel": "Hidden keeps it reachable at /truenas. With several TrueNAS, the most restrictive choice applies."
                 }
+            }
+        },
+        "error": {
+            "critical_below_warning": "The critical level can't be below the warning level"
+        }
+    },
+    "selector": {
+        "panel": {
+            "options": {
+                "sidebar": "Show in the sidebar",
+                "hidden": "Hide from the sidebar",
+                "off": "Turn off"
+            }
+        },
+        "notify_types": {
+            "options": {
+                "pool": "Pools",
+                "disks": "Disks",
+                "tasks": "Failed tasks",
+                "apps": "Apps",
+                "services": "Services",
+                "alerts": "TrueNAS alerts",
+                "offline": "TrueNAS offline",
+                "updates": "Updates"
             }
         }
     }

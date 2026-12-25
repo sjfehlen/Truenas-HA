@@ -40,6 +40,10 @@ CONF_NOTIFY = "notify"
 # Seconds TrueNAS has to be unreachable before that is worth a message
 OFFLINE_DELAY = 300
 
+# Option: where the panel shows up
+CONF_PANEL = "panel"
+# From least to most restrictive; with several NAS the most restrictive wins
+PANEL_MODES = ("sidebar", "hidden", "off")
 # Option: only admins can open the panel
 CONF_ADMIN_ONLY = "admin_only"
 # Options: datasets to monitor (none picked means all) and their children
@@ -79,6 +83,7 @@ DEFAULTS = {
     CONF_NOTIFY_TYPES: [t for t in NOTIFY_TYPES if t != "updates"],
     CONF_SCRUTINY_URL: "",
     CONF_ADMIN_ONLY: True,
+    CONF_PANEL: "sidebar",
     CONF_POOL_WARN: 80,
     CONF_POOL_CRITICAL: 90,
     CONF_DISK_TEMP: 0,

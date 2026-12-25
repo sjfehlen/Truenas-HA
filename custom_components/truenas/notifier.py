@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from logging import getLogger
 
+from homeassistant.components import frontend
 from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
@@ -135,7 +136,10 @@ class ProblemNotifier:
     async def _async_send(self, key: str, message: str) -> bool:
         """Send to every target; True if any of them took it."""
         data = {"tag": f"{DOMAIN}_{self.coordinator.config_entry.entry_id}_{key}"}
-        if message != "clear_notification":
+        # No link when the panel is turned off
+        if message != "clear_notification" and DOMAIN in self.hass.data.get(
+            frontend.DATA_PANELS, {}
+        ):
             # iOS reads url, Android clickAction
             data |= {"url": "/truenas", "clickAction": "/truenas"}
 

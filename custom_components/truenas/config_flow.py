@@ -31,14 +31,24 @@ from .const import (
     CONF_ADMIN_ONLY,
     CONF_DATASET_CHILDREN,
     CONF_DATASETS,
+    CONF_DISK_TEMP,
+    CONF_IGNORED_APPS,
     CONF_IGNORED_SERVICES,
     CONF_NOTIFY,
+    CONF_NOTIFY_TYPES,
+    CONF_PANEL,
+    CONF_POOL_CRITICAL,
+    CONF_POOL_WARN,
+    CONF_REFRESH,
     CONF_SCRUTINY_URL,
     DEFAULT_DEVICE_NAME,
     DEFAULT_HOST,
     DEFAULT_SSL_VERIFY,
     DOMAIN,
+    NOTIFY_TYPES,
+    PANEL_MODES,
 )
+from .settings import current
 from .api import TrueNASAPI
 
 _LOGGER = getLogger(__name__)
@@ -197,12 +207,22 @@ class TrueNASOptionsFlow(OptionsFlowWithReload):
     async def async_step_init(self, user_input=None) -> ConfigFlowResult:
         """Show and save the settings."""
         options = self.config_entry.options
+        errors: dict[str, str] = {}
         if user_input is not None:
-            # Keep the settings only the panel has
-            shown = {CONF_DATASETS, CONF_DATASET_CHILDREN, CONF_IGNORED_SERVICES,
-                     CONF_NOTIFY, CONF_SCRUTINY_URL, CONF_ADMIN_ONLY}
-            kept = {k: v for k, v in options.items() if k not in shown}
-            return self.async_create_entry(data={**kept, **user_input})
+            values = current(options)
+            if user_input.get(CONF_POOL_CRITICAL, values[CONF_POOL_CRITICAL]) < (
+                user_input.get(CONF_POOL_WARN, values[CONF_POOL_WARN])
+            ):
+                errors["base"] = "critical_below_warning"
+            else:
+                # An emptied list is left out of the input, so drop its old value
+                lists = {CONF_DATASETS, CONF_IGNORED_SERVICES, CONF_IGNORED_APPS,
+                         CONF_NOTIFY, CONF_SCRUTINY_URL}
+                kept = {k: v for k, v in options.items() if k not in lists}
+                if CONF_NOTIFY_TYPES in kept:
+                    kept[CONF_NOTIFY_TYPES] = list(kept[CONF_NOTIFY_TYPES])
+                return self.async_create_entry(data={**kept, **user_input})
+            options = {**options, **user_input}
 
         selected = options.get(CONF_DATASETS, [])
         coordinator = self.hass.data.get(DOMAIN, {}).get(self.config_entry.entry_id)
@@ -218,6 +238,20 @@ class TrueNASOptionsFlow(OptionsFlowWithReload):
                 item["service"] for item in coordinator.ds["service"].values()
             )
 
+        ignored_apps = options.get(CONF_IGNORED_APPS, [])
+        apps = set(ignored_apps)
+        if coordinator:
+            apps.update(str(item["id"]) for item in coordinator.ds["app"].values())
+
+        values = current(options)
+
+        def number(key: str, low: int, high: int) -> dict:
+            return {
+                vol.Required(key, default=values[key]): vol.All(
+                    vol.Coerce(int), vol.Range(min=low, max=high)
+                )
+            }
+
         notify = options.get(CONF_NOTIFY, [])
         targets = set(notify) | {
             name
@@ -227,6 +261,7 @@ class TrueNASOptionsFlow(OptionsFlowWithReload):
 
         return self.async_show_form(
             step_id="init",
+            errors=errors,
             data_schema=vol.Schema(
                 {
                     # suggested_value, not default, so the list can be emptied
@@ -254,6 +289,16 @@ class TrueNASOptionsFlow(OptionsFlowWithReload):
                         )
                     ),
                     vol.Optional(
+                        CONF_IGNORED_APPS,
+                        description={"suggested_value": ignored_apps},
+                    ): SelectSelector(
+                        SelectSelectorConfig(
+                            options=sorted(apps),
+                            multiple=True,
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                    vol.Optional(
                         CONF_NOTIFY, description={"suggested_value": notify}
                     ): SelectSelector(
                         SelectSelectorConfig(
@@ -263,12 +308,32 @@ class TrueNASOptionsFlow(OptionsFlowWithReload):
                             mode=SelectSelectorMode.DROPDOWN,
                         )
                     ),
+                    vol.Required(
+                        CONF_NOTIFY_TYPES, default=values[CONF_NOTIFY_TYPES]
+                    ): SelectSelector(
+                        SelectSelectorConfig(
+                            options=list(NOTIFY_TYPES),
+                            multiple=True,
+                            translation_key=CONF_NOTIFY_TYPES,
+                        )
+                    ),
+                    **number(CONF_POOL_WARN, 1, 100),
+                    **number(CONF_POOL_CRITICAL, 1, 100),
+                    **number(CONF_DISK_TEMP, 0, 100),
+                    **number(CONF_REFRESH, 30, 600),
                     vol.Optional(
                         CONF_SCRUTINY_URL,
                         description={
                             "suggested_value": options.get(CONF_SCRUTINY_URL, "")
                         },
                     ): str,
+                    vol.Required(CONF_PANEL, default=values[CONF_PANEL]): SelectSelector(
+                        SelectSelectorConfig(
+                            options=list(PANEL_MODES),
+                            translation_key=CONF_PANEL,
+                            mode=SelectSelectorMode.LIST,
+                        )
+                    ),
                     vol.Required(
                         CONF_ADMIN_ONLY, default=options.get(CONF_ADMIN_ONLY, True)
                     ): bool,

@@ -1001,6 +1001,10 @@ class TrueNASPanel extends HTMLElement {
           ${number("refresh_interval", "Seconds between checks of TrueNAS", 30, 600)}
           <label class="field">Scrutiny address (optional)<br>
             <input type="url" name="scrutiny_url" value="${esc(v.scrutiny_url)}" placeholder="http://nas:31054"></label>
+          <label class="field">This panel<br>
+            <select name="panel">${[["sidebar", "Show in the sidebar"], ["hidden", "Hide from the sidebar (open at /truenas)"], ["off", "Turn off"]]
+              .map(([value, label]) => `<option value="${value}" ${v.panel === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+          <div class="label">If turned off, turn it back on under Settings &gt; Devices &amp; services &gt; TrueNAS &gt; Configure.</div>
           ${toggle("admin_only", "Only admins can open this panel")}
         </div>
       </div>
@@ -1019,6 +1023,7 @@ class TrueNASPanel extends HTMLElement {
     for (const name of ["dataset_children", "admin_only"]) settings[name] = data.has(name);
     for (const name of ["pool_warn", "pool_critical", "disk_temp", "refresh_interval"]) settings[name] = Number(data.get(name));
     if (settings.disk_temp && this._fahrenheit) settings.disk_temp = Math.round((settings.disk_temp - 32) / 1.8);
+    settings.panel = data.get("panel");
     settings.scrutiny_url = data.get("scrutiny_url").trim();
     try {
       await this._hass.callWS({ type: "truenas/save_settings", entry_id: entryId, settings });

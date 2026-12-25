@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.14.0] - 2026-12-25
+
+### Added
+- **Panel** setting: show it in the sidebar (default), hide it from the sidebar but keep it
+  reachable at `/truenas`, or turn it off (#11). Works together with **Admins only**.
+- The integration's **Configure** dialog now has every setting the panel has, so nothing is
+  out of reach with the panel turned off.
+
 ## [2.13.0] - 2026-12-25
 
 ### Added

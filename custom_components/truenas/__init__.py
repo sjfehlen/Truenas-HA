@@ -11,7 +11,9 @@ from homeassistant.helpers.typing import ConfigType
 from .cleanup import OrphanTracker, async_delete_issue
 from .const import (
     CONF_ADMIN_ONLY,
+    CONF_PANEL,
     DOMAIN,
+    PANEL_MODES,
     PLATFORMS,
     SIGNAL_UPDATED,
 )
@@ -63,11 +65,13 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
 
     config_entry.async_on_unload(coordinator.async_add_listener(_refreshed))
     async_register_webhook(hass, config_entry)
-    admin_only = config_entry.options.get(CONF_ADMIN_ONLY, True) or any(
-        entry.options.get(CONF_ADMIN_ONLY, True)
-        for entry in hass.config_entries.async_loaded_entries(DOMAIN)
+    entries = [config_entry, *hass.config_entries.async_loaded_entries(DOMAIN)]
+    admin_only = any(entry.options.get(CONF_ADMIN_ONLY, True) for entry in entries)
+    mode = max(
+        (entry.options.get(CONF_PANEL, "sidebar") for entry in entries),
+        key=PANEL_MODES.index,
     )
-    await async_register_panel(hass, admin_only)
+    await async_register_panel(hass, admin_only, mode)
     async_dispatcher_send(hass, SIGNAL_UPDATED)
     notifier.async_check()
     coordinator.repairs.async_check()

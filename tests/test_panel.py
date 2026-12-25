@@ -447,9 +447,9 @@ async def test_panel_settings(hass, nas, hass_ws_client, hass_read_only_access_t
     problems = find_problems(coordinator)
     assert "pool_usage:tank" not in problems and "disk_temp:sda" in problems
 
-    # The Configure dialog must not wipe what only the panel can set
+    # The Configure dialog, which sends its prefilled lists back, keeps the other settings
     flow = await hass.config_entries.options.async_init(entry_id)
-    await hass.config_entries.options.async_configure(flow["flow_id"], {"admin_only": False})
+    await hass.config_entries.options.async_configure(flow["flow_id"], {"admin_only": False, "ignored_apps": ["mealie"]})
     await hass.async_block_till_done()
     assert entry.options["pool_warn"] == 90 and entry.options["ignored_apps"] == ["mealie"]
 
@@ -616,3 +616,32 @@ async def test_problem_actions_reach_the_right_item(hass, nas):
             await hass.async_add_executor_job(run_action, coordinator, *action)
     methods = [method for method, _ in nas.calls]
     assert {"service.control", "rsynctask.run", "pool.scrub.run"} <= set(methods)
+
+
+async def test_panel_visibility(hass, nas):
+    entry, _ = await setup(hass)
+    panels = lambda: hass.data["frontend_panels"]
+    assert panels()[DOMAIN].sidebar_title == "TrueNAS"
+
+    async def choose(mode):
+        flow = await hass.config_entries.options.async_init(entry.entry_id)
+        await hass.config_entries.options.async_configure(flow["flow_id"], {"panel": mode})
+        await hass.async_block_till_done()
+
+    await choose("hidden")
+    assert panels()[DOMAIN].sidebar_title is None
+    assert panels()[DOMAIN].require_admin
+    await choose("off")
+    assert DOMAIN not in panels()
+    await choose("sidebar")
+    assert panels()[DOMAIN].sidebar_title == "TrueNAS"
+
+
+async def test_options_critical_below_warning(hass, nas):
+    entry, _ = await setup(hass)
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        flow["flow_id"], {"pool_warn": 90, "pool_critical": 80}
+    )
+    assert result["errors"] == {"base": "critical_below_warning"}
+    assert "pool_warn" not in entry.options
